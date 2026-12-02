@@ -176,6 +176,12 @@
   #drawSides,#drawDirs{display:flex;gap:6px;flex-wrap:wrap}
   #drawSides[hidden],#drawDirs[hidden]{display:none}
   #drawSides button.on,#drawDirs button.on{background:#0f1419;color:#fff;border-color:#0f1419}
+  #drawBar button#drawSmooth.on{background:#0f1419;color:#fff;border-color:#0f1419}
+  .qsbox{display:flex;flex-direction:column;gap:6px}
+  .qsrow{display:flex;gap:6px;align-items:center}
+  .qsrow select{flex:1 1 auto;min-width:0}
+  .qsrow input{width:84px;flex:none}
+  .qssvg{background:#0d1117;border-radius:8px;display:block}
   .mrow.hl{outline:2px solid var(--sel);outline-offset:2px;border-radius:8px}
   .mpop{display:flex;flex-direction:column;gap:4px;font-size:13px;min-width:180px}
   .mpop .st{display:flex;align-items:center;gap:6px}
@@ -374,7 +380,7 @@
   </div>
 </div>
 
-<div id="drawBar" hidden><span id="drawText"></span><span id="drawSides" hidden></span><span id="drawDirs" hidden></span><button id="drawDel" type="button" hidden>Punkt löschen</button><button id="drawManual" type="button" hidden>Von Hand zeichnen</button><button id="drawUndo" type="button">Letzten Punkt zurück</button><button id="drawDone" type="button" class="primary">Fertig</button><button id="drawCancel" type="button">Abbrechen</button></div>
+<div id="drawBar" hidden><span id="drawText"></span><span id="drawSides" hidden></span><span id="drawDirs" hidden></span><button id="drawDel" type="button" hidden>Punkt löschen</button><button id="drawManual" type="button" hidden>Von Hand zeichnen</button><button id="drawSmooth" type="button" hidden>Kurven glätten</button><button id="drawUndo" type="button">Letzten Punkt zurück</button><button id="drawDone" type="button" class="primary">Fertig</button><button id="drawCancel" type="button">Abbrechen</button></div>
 <div id="pickBar" hidden><span>Tippe auf die Karte, um den Ort der Baustelle zu wählen.</span><button id="pickCancel">Abbrechen</button></div>
 <div id="v3d" class="overlay solid v3" role="dialog" aria-modal="true" aria-labelledby="v3Title" hidden>
   <div class="v3wrap">

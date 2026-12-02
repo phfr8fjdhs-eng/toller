@@ -638,7 +638,8 @@ async function loadAll(){
     sb.from("drawings").select("seite").limit(1),
     sb.from("machines").select("stunden").limit(1),
     sb.from("machines").select("foto_pfad").limit(1),
-    sb.from("drawings").select("richtung,zustand,notiz").limit(1)
+    sb.from("drawings").select("richtung,zustand,notiz").limit(1),
+    sb.from("drawings").select("breite,querschnitt").limit(1)
   ]);
   const err = res[0].error || res[1].error || res[2].error;
   if(err){ toast("Laden fehlgeschlagen: " + err.message, true); return; }
@@ -652,6 +653,7 @@ async function loadAll(){
   wartungOk = !res[8].error;                                           // ohne die Spalten läuft alles, nur ohne Wartung
   drawingsOk = !res[6].error;
   attrOk = drawingsOk && !res[10].error;
+  breiteOk = drawingsOk && !res[11].error;                            // ohne die Spalten: Strassen ohne Breite und Querschnitt
   seiteOk = drawingsOk && !res[7].error;                              // ohne Tabelle drawings: Liste mit Hinweis, alles andere läuft
   drawings = drawingsOk ? res[6].data.map(mapDrawing) : [];                               // ohne Spalte weitere_sparten: nur die Hauptsparte
   matsOk = !res[4].error;                                  // ohne Tabelle materials gehen Katalog und freie Eingabe trotzdem

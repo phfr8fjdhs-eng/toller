@@ -375,6 +375,35 @@ out=$(as_user $U1 "update public.drawings set label='vom Admin', kind='wasser' w
 expect_eq "Zeichnung: Admin bearbeitet fremde Zeichnung, Zeichner bleibt derselbe" "vom Admin|ma|true" "$(echo "$out" | tail -1)"
 out=$(as_user $U2 "update public.drawings set label='x' where id='$DRW' returning id;")
 expect_not "Zeichnung: nicht freigegebene Person kann nichts bearbeiten" "$DRW" "$out"
+# Strassen: Breite und Querschnitt
+QS='{"links":[{"t":"trottoir","b":2}],"rechts":[{"t":"velo","b":1.5},{"t":"gruen","b":1},{"t":"trottoir","b":2.5}]}'
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite,querschnitt) values ('$DSITE','strasse','$LINE',6.5,'$QS') returning breite||'|'||jsonb_array_length(querschnitt->'rechts');")
+expect_eq "Strasse: Breite und Querschnitt werden gespeichert" "6.5|3" "$(echo "$out" | tail -1)"
+STR=$($P -c "select id from public.drawings where kind='strasse' limit 1")
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','strasse','$LINE',0.5);")
+expect "Strasse: Breite unter 1 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','strasse','$LINE',55);")
+expect "Strasse: Breite über 40 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','wasser','$LINE',6);")
+expect "Strasse: Breite an einer Leitung wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"parkhaus\",\"b\":2}]}');")
+expect "Strasse: unbekannter Teil im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":\"breit\"}]}');")
+expect "Strasse: Text statt Breite im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":1.5,\"x\":\"<b>\"}]}');")
+expect "Strasse: zusätzliche Felder im Querschnitt werden abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"mitte\":[]}');")
+expect "Strasse: unbekannte Seite im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1}]}');")
+expect "Strasse: mehr als 6 Teile je Seite werden abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set breite=7.5, querschnitt='{\"links\":[],\"rechts\":[{\"t\":\"trottoir\",\"b\":3}]}' where id='$STR' returning breite||'|'||(querschnitt->'rechts'->0->>'t');")
+expect_eq "Strasse: Zeichner ändert Breite und Querschnitt" "7.5|trottoir" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set breite=3 where id='$STR' returning id;")
+expect_not "Strasse: anderer Mitarbeiter kann die Breite nicht ändern" "$STR" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas' where id='$STR';")
+expect "Strasse: Art wechseln auf Leitung geht nur ohne Breite und Querschnitt" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas', breite=null, querschnitt=null where id='$STR' returning kind;")
+expect_eq "Strasse: mit geleerter Breite wird sie zur Leitung" "gas" "$(echo "$out" | tail -1)"
 out=$(as_user $U4 "delete from public.drawings where id='$DRW' returning id;")
 expect_not "Zeichnung: anderer Mitarbeiter kann fremde Zeichnung nicht löschen" "$DRW" "$out"
 out=$(as_user $U3 "delete from public.drawings where id='$DRW' returning id;")
@@ -476,7 +505,7 @@ expect_eq "Alte Datenbank hat noch keine Tabelle needs" "t" "$($PA -c "select to
 out=$($PA -v ON_ERROR_STOP=1 -f "$ROOT/supabase/schema.sql" 2>&1 | grep -i "error" || true)
 expect_not "Update: neues schema.sql läuft ohne Fehler über die alte Datenbank" "ERROR" "$out"
 expect_eq "Update: Tabelle needs ist da" "t" "$($PA -c "select to_regclass('public.needs') is not null")"
-expect_eq "Update: Tabelle drawings ist da (mit Spalten seite, richtung, zustand, notiz)" "true 4" "$($PA -c "select (to_regclass('public.drawings') is not null)::text||' '||(select count(*) from information_schema.columns where table_name='drawings' and column_name in ('seite','richtung','zustand','notiz'))")"
+expect_eq "Update: Tabelle drawings ist da (mit Spalten seite, richtung, zustand, notiz, breite, querschnitt)" "true 6" "$($PA -c "select (to_regclass('public.drawings') is not null)::text||' '||(select count(*) from information_schema.columns where table_name='drawings' and column_name in ('seite','richtung','zustand','notiz','breite','querschnitt'))")"
 expect_eq "Update: Tabelle materials ist da" "t" "$($PA -c "select to_regclass('public.materials') is not null")"
 expect_eq "Update: Tabelle downtimes ist da, offene Einträge stimmen mit den gestörten Maschinen überein" "t" "$($PA -c "select (select count(*) from public.downtimes where ended_at is null) = (select count(*) from public.machines where status in ('waiting','broken'))")"
 expect_eq "Update: Spalten für den Absender sind an machines ergänzt" "3" "$($PA -c "select count(*) from information_schema.columns where table_schema='public' and table_name='machines' and column_name in ('reported_by','reported_name','reported_at')")"

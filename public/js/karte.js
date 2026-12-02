@@ -12,7 +12,7 @@ async function loadMapLibre(){
 const MAP_STYLE = "https://tiles.openfreemap.org/styles/positron";
 const DEM_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 const SITE_R = 35;                     // Radius der Baustellenfläche in Metern, solange keine Strecke gezeichnet ist
-const SITE_LAYERS = ["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text", "dr-tree", "dr-leitung", "dr-line", "dr-strasse", "dr-ern-full", "dr-ern-half", "dr-belag", "dr-rasen", "site-fill", "site-line", "site-dot", "site-label", "site-label-edge"];
+const SITE_LAYERS = ["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text", "dr-tree", "dr-leitung", "dr-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-ern-full", "dr-ern-half", "dr-belag", "dr-rasen", "site-fill", "site-line", "site-dot", "site-label", "site-label-edge"];
 const MACH_KINDS = ["bagger","mini","dumper","lkw","walze","fertiger","lader","tele","platte","maeher","allg"];
 let blinkTimer = null, blinkOn = true;
 
@@ -282,7 +282,7 @@ function drawingGeo(){
   return { type:"FeatureCollection", features:drawings.filter(d => d.kind !== "bereich" && DRAW_KINDS[d.kind] && d.geom && !(drawState && drawState.edit === d.id)).map(d=>{
     const site = findSite(d.site);
     const half = d.seite === "links" || d.seite === "rechts";
-    return { type:"Feature", geometry:d.geom, properties:{ id:d.id, site:d.site, kind:d.kind, color:DRAW_KINDS[d.kind].color || "#a7b1bc",
+    return { type:"Feature", geometry:d.geom, properties:{ id:d.id, drw:true, site:d.site, kind:d.kind, color:DRAW_KINDS[d.kind].color || "#a7b1bc", bw:roadWidth(d),
       w:half ? 0.5 : 1, off:d.seite === "rechts" ? 1 : d.seite === "links" ? -1 : 0, dir:dirOf(d) ? (d.richtung === "hin" ? 1 : -1) : 0,
       text:DRAW_KINDS[d.kind].t.replace(/ \/.*$/, "") + drawingExtra(d), dim:!!(site && !showSite(site)) } };
   }) };
@@ -290,15 +290,226 @@ function drawingGeo(){
 function previewGeo(){
   const f = [];
   if(drawState){
-    const pts = drawState.pts, g = DRAW_KINDS[drawState.kind].g;
-    if(!(DRAW_KINDS[drawState.kind].snap && !drawState.manual)) pts.forEach((p, i) => f.push({ type:"Feature", properties:{ sel:drawState.sel === i }, geometry:{ type:"Point", coordinates:p } }));
+    const k = DRAW_KINDS[drawState.kind], g = k.g, pts = drawPts(drawState);
+    if(!snapsTo(drawState, k)) drawState.pts.forEach((p, i) => f.push({ type:"Feature", properties:{ sel:drawState.sel === i }, geometry:{ type:"Point", coordinates:p } }));
     const sd = drawState.seite;
-    if(g !== "point" && pts.length >= 2) f.push({ type:"Feature", properties:{ band:!!DRAW_KINDS[drawState.kind].snap, w:sd === "beide" ? 1 : 0.5, off:sd === "rechts" ? 1 : sd === "links" ? -1 : 0 },
+    if(g !== "point" && pts.length >= 2) f.push({ type:"Feature", properties:{ band:!!k.snap, w:sd === "beide" ? 1 : 0.5, off:sd === "rechts" ? 1 : sd === "links" ? -1 : 0, bw:roadWidth(drawState) },
       geometry:{ type:"LineString", coordinates:g === "area" && pts.length >= 3 ? pts.concat([pts[0]]) : pts } });
     (drawState.taps || []).forEach(p => f.push({ type:"Feature", properties:{ tap:true }, geometry:{ type:"Point", coordinates:p } }));
     if(g === "area" && pts.length >= 3) f.push({ type:"Feature", properties:{}, geometry:{ type:"Polygon", coordinates:[pts.concat([pts[0]])] } });
   }
   return { type:"FeatureCollection", features:f };
+}
+
+/* Linien in Metern versetzen (für Bänder entlang einer Linie): örtliche Projektion um den ersten Punkt, Gehrung an den Ecken
+   (höchstens doppelt so weit, damit spitze Ecken nicht ausfransen). off > 0 = rechts in Linienrichtung. */
+function toXY(coords){
+  const x0 = coords[0][0], y0 = coords[0][1], kx = 111320 * Math.cos(y0 * Math.PI / 180), ky = 110574;
+  return { P:coords.map(c => [(c[0] - x0) * kx, (c[1] - y0) * ky]), back:q => [Math.round((x0 + q[0] / kx) * 1e7) / 1e7, Math.round((y0 + q[1] / ky) * 1e7) / 1e7] };
+}
+function offsetXY(P, off){
+  const n = P.length, out = [];
+  const nrm = (a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy); return L ? [dy / L, -dx / L] : null; };
+  for(let i = 0; i < n; i++){
+    let n1 = i > 0 ? nrm(P[i-1], P[i]) : null, n2 = i < n - 1 ? nrm(P[i], P[i+1]) : null;
+    n1 = n1 || n2 || [0, 0]; n2 = n2 || n1;
+    let mx = n1[0] + n2[0], my = n1[1] + n2[1]; const ml = Math.hypot(mx, my);
+    if(ml < 1e-9){ mx = n1[0]; my = n1[1]; } else { mx /= ml; my /= ml; }
+    const k = 1 / Math.max(mx * n1[0] + my * n1[1], 0.5);
+    out.push([P[i][0] + mx * off * k, P[i][1] + my * off * k]);
+  }
+  return out;
+}
+// Band zwischen zwei Abständen von der Linie als Fläche (Ring)
+function stripRing(T, a, b, part){
+  const P = part || T.P, A = offsetXY(P, a), B = offsetXY(P, b).reverse(), ring = A.concat(B).map(T.back);
+  ring.push(ring[0]);
+  return ring;
+}
+// Stück der Linie von s bis e Meter (für die gestrichelte Mittellinie)
+function subXY(P, s, e){
+  const out = []; let acc = 0;
+  for(let i = 1; i < P.length; i++){
+    const a = P[i-1], b = P[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if(L && acc + L >= s && acc <= e){
+      const t0 = Math.max(0, (s - acc) / L), t1 = Math.min(1, (e - acc) / L);
+      if(!out.length) out.push([a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0]);
+      out.push([a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1]);
+    }
+    acc += L;
+    if(acc > e) break;
+  }
+  return out;
+}
+const pathLen = P => P.reduce((a, p, i) => i ? a + Math.hypot(p[0] - P[i-1][0], p[1] - P[i-1][1]) : 0, 0);
+/* Gezeichnete Strassen ab Zoom 16 als flaches 3D-Band in der gezeichneten Breite (Fahrbahn, ohne Angabe 6 m), mit Randstein,
+   Teilen aus dem Querschnitt (Velostreifen auf der Fahrbahn, Trottoir und Grünstreifen erhöht) und gestrichelter Mittellinie
+   (nur bei beiden Fahrtrichtungen und mindestens 4.5 m Breite). Farben neutral, nie Statusfarben. Nur eine Skizze. */
+const BAND = { fahrbahn:{ h:0.04, c:"#3f454c" }, velo:{ h:0.045, c:"#4e4a57" }, rand:{ h:0.15, c:"#d8d4cc" }, trottoir:{ h:0.12, c:"#bdb7ad" },
+               gruen:{ h:0.1, c:"#6f7f4c" }, mark:{ h:0.05, c:"#f4f4f2" } };
+const BAND_DIM = "#4b525b";
+// Neu rechnen nur, wenn sich eine Strasse geändert hat (render läuft oft)
+let roadBandLast = "";
+function roadBandKey(){
+  return drawings.filter(d => d.kind === "strasse" && d.geom && d.geom.coordinates).map(d=>{
+    const site = findSite(d.site), c = d.geom.coordinates;
+    return [d.id, c.length, c.reduce((a, p) => a + p[0] * 7 + p[1] * 13, 0), d.breite, JSON.stringify(d.querschnitt), d.richtung, !!(site && !showSite(site)), drawState && drawState.edit === d.id].join(":");
+  }).join("|");
+}
+function roadBandGeo(){
+  const out = [];
+  drawings.forEach(d=>{
+    if(d.kind !== "strasse" || !d.geom || d.geom.type !== "LineString" || (d.geom.coordinates || []).length < 2 || (drawState && drawState.edit === d.id)) return;
+    const site = findSite(d.site), dim = !!(site && !showSite(site)), T = toXY(d.geom.coordinates), half = roadWidth(d) / 2;
+    const push = (t, a, b, part) => out.push({ type:"Feature", geometry:{ type:"Polygon", coordinates:[stripRing(T, a, b, part)] },
+      properties:{ id:d.id, drw:true, site:d.site, t, base:0, top:BAND[t].h, color:dim ? BAND_DIM : BAND[t].c } });
+    push("fahrbahn", -half, half);
+    const q = d.querschnitt || { links:[], rechts:[] };
+    [[1, q.rechts], [-1, q.links]].forEach(([sg, parts])=>{
+      let cur = half, low = true;
+      parts.forEach(x=>{
+        const raised = x.t !== "velo";
+        if(raised && low){ push("rand", sg * cur, sg * (cur + 0.15)); push(x.t, sg * (cur + 0.15), sg * (cur + x.b)); }
+        else {
+          push(x.t, sg * cur, sg * (cur + x.b));
+          if(x.t === "velo") push("mark", sg * (cur - 0.06), sg * (cur + 0.06));            // Linie zwischen Fahrbahn und Velostreifen
+        }
+        low = !raised; cur += x.b;
+      });
+      if(low) push("rand", sg * cur, sg * (cur + 0.15));                                     // Randstein am Rand der Fahrbahn
+    });
+    if(d.richtung !== "hin" && d.richtung !== "her" && half * 2 >= 4.5){
+      const L = pathLen(T.P);
+      for(let s0 = 1.5; s0 < L - 1 && out.length < 6000; s0 += 6){
+        const part = subXY(T.P, s0, Math.min(L, s0 + 3));
+        if(part.length >= 2) push("mark", -0.06, 0.06, part);
+      }
+    }
+  });
+  return { type:"FeatureCollection", features:out };
+}
+
+/* Fahrspuren aus OpenStreetMap (lanes, turn:lanes, Busspur, Velostreifen). Sie stehen nicht in den Kartenkacheln und werden
+   wie die Zeichen über Overpass geholt (nur, wenn die Ebene an ist). Jede Spur ist hier 3 m breit (Annahme), Rechtsverkehr:
+   Spuren in Richtung der Linie liegen rechts der Mitte. Abbiegepfeile pro Spur ab Zoom 17, etwa 25 m vor dem Ende des
+   Strassenstücks (dort, wo man sich einordnet). Alles dunkel und weiss wie die übrigen Zeichen, nie Statusfarben. */
+const LANE_W = 3, LANE_MAX = 20000;
+let laneFeat = [], laneWays = 0;
+const LANE_KEYS = ["u","l","t","r","ul","ut","ur","lt","lr","tr","ult","ulr","utr","ltr","ultr","ml","mr"];
+function laneDirs(v){
+  const set = {};
+  String(v || "").split(";").forEach(x=>{
+    x = x.trim();
+    if(x === "merge_to_left") set.ml = 1; else if(x === "merge_to_right") set.mr = 1;
+    else if(x === "reverse") set.u = 1; else if(x === "through") set.t = 1;
+    else if(/^(slight_|sharp_)?left$/.test(x)) set.l = 1; else if(/^(slight_|sharp_)?right$/.test(x)) set.r = 1;
+  });
+  if(set.ml) return "ml";
+  if(set.mr) return "mr";
+  return ["u", "l", "t", "r"].filter(k => set[k]).join("");
+}
+// Punkt und Richtung (Grad, 0 = Norden, im Uhrzeigersinn) auf der Linie, m Meter nach dem Anfang
+function alongXY(P, m){
+  let acc = 0;
+  for(let i = 1; i < P.length; i++){
+    const a = P[i-1], b = P[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if(L && acc + L >= m){ const t = (m - acc) / L; return { p:[a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], i, rot:(Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI + 360) % 360 }; }
+    acc += L;
+  }
+  return null;
+}
+function laneAdd(x){
+  const tg = x.tags || {};
+  let geo = (x.geometry || []).filter(g => g && typeof g.lat === "number" && typeof g.lon === "number").map(g => [g.lon, g.lat]);
+  if(geo.length < 2 || laneFeat.length >= LANE_MAX) return;
+  const one = tg.oneway === "yes" || tg.oneway === "1" || tg.oneway === "true" || tg.oneway === "-1" || tg.junction === "roundabout" || /^motorway/.test(tg.highway || "");
+  if(tg.oneway === "-1") geo = geo.slice().reverse();
+  const num = v => { const n = parseInt(v, 10); return n > 0 && n < 12 ? n : 0; };
+  const list = v => v == null || v === "" ? null : String(v).split("|");
+  const T = toXY(geo), L = pathLen(T.P);
+  if(L < 8) return;
+  let groups;                                                     // je Fahrtrichtung: Anzahl, Abbiegen und Busspuren je Spur, Lage
+  if(one){
+    const t = list(tg["turn:lanes"] || tg["turn:lanes:forward"]), bus = list(tg["bus:lanes"] || tg["bus:lanes:forward"]);
+    const n = num(tg.lanes) || (t ? t.length : 0) || (bus ? bus.length : 0) || 1;
+    groups = [{ sg:1, n, t, bus, pos:i => (i - (n - 1) / 2) * LANE_W, edge:n * LANE_W / 2, one:true }];
+  } else {
+    const tf = list(tg["turn:lanes:forward"]), tb = list(tg["turn:lanes:backward"]);
+    const bf = list(tg["bus:lanes:forward"]), bb = list(tg["bus:lanes:backward"]);
+    const n = num(tg.lanes);
+    let nf = num(tg["lanes:forward"]) || (tf ? tf.length : 0), nb = num(tg["lanes:backward"]) || (tb ? tb.length : 0);
+    if(!nf && !nb){ nf = n ? Math.ceil(n / 2) : 1; nb = n ? n - nf : 1; }
+    else if(n && !nb) nb = Math.max(0, n - nf);
+    else if(n && !nf) nf = Math.max(0, n - nb);
+    groups = [{ sg:1, n:nf, t:tf, bus:bf, pos:i => (i + 0.5) * LANE_W, edge:nf * LANE_W },
+              { sg:-1, n:nb, t:tb, bus:bb, pos:i => -(i + 0.5) * LANE_W, edge:nb * LANE_W }];
+  }
+  const busSide = s => tg.busway === "lane" || tg["busway:both"] === "lane" || tg["busway:" + s] === "lane";
+  const line = (P, props) => laneFeat.push({ type:"Feature", geometry:{ type:"LineString", coordinates:P.map(T.back) }, properties:props });
+  groups.forEach(G=>{
+    if(!G.n) return;
+    // Trennlinien zwischen Spuren derselben Richtung (gestrichelt)
+    for(let i = 1; i < G.n; i++) line(offsetXY(T.P, G.one ? (i - G.n / 2) * LANE_W : G.sg * i * LANE_W), { k:"teil" });
+    // Busspuren: aus bus:lanes je Spur, sonst busway:right/left = äusserste Spur dieser Seite
+    const busIdx = [];
+    (G.bus || []).forEach((v, i) => { if(v === "designated" && i < G.n) busIdx.push(i); });
+    if(!busIdx.length && busSide(G.one ? "right" : G.sg > 0 ? "right" : "left")) busIdx.push(G.n - 1);
+    busIdx.forEach(i => line(offsetXY(T.P, G.pos(i)), { k:"bus", txt:"BUS" }));
+    // Abbiegepfeile: in Fahrtrichtung kurz vor dem Ende des Stücks
+    (G.t || []).slice(0, G.n).forEach((v, i)=>{
+      const a = laneDirs(v);
+      if(!a) return;
+      const m = Math.min(25, L / 2), at = G.sg > 0 ? alongXY(T.P, L - m) : alongXY(T.P, m);
+      if(!at) return;
+      const seg = [T.P[at.i - 1], T.P[at.i]], q = offsetXY(seg, G.pos(i))[0], base = offsetXY(seg, 0)[0];
+      const p = [at.p[0] + q[0] - base[0], at.p[1] + q[1] - base[1]];
+      laneFeat.push({ type:"Feature", geometry:{ type:"Point", coordinates:T.back(p) }, properties:{ k:"pfeil", a, rot:G.sg > 0 ? at.rot : (at.rot + 180) % 360 } });
+    });
+  });
+  // Velostreifen am Rand der Fahrbahn (OpenStreetMap zählt sie nicht zu den Spuren)
+  const velo = s => /lane/.test(String(tg.cycleway || "")) && (s === "right" || !groups[0].one) || /lane/.test(String(tg["cycleway:both"] || "")) || /lane/.test(String(tg["cycleway:" + s] || ""));
+  if(velo("right")) line(offsetXY(T.P, groups[0].edge + 0.75), { k:"velo", txt:"Velo" });
+  if(velo("left")) line(offsetXY(T.P, -(groups[0].one ? groups[0].edge : (groups[1].edge || LANE_W)) - 0.75), { k:"velo", txt:"Velo" });
+  laneWays++;
+}
+// Abbiegepfeil als Bild (zeigt nach oben, MapLibre dreht ihn in Fahrtrichtung): weiss mit dunklem Rand
+function laneIconUrl(key){
+  const svg = sv("svg", { xmlns:SVGNS, width:64, height:64, viewBox:"0 0 64 64" });
+  const ds = ["M32 62 L32 36"], heads = [];
+  const head = (x, y, deg) => { const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), bx = x - 13 * c, by = y - 13 * s;
+    heads.push("M" + x + " " + y + " L" + (bx - 8 * s) + " " + (by + 8 * c) + " L" + (bx + 8 * s) + " " + (by - 8 * c) + " Z"); };
+  if(key === "ml" || key === "mr"){
+    const sg = key === "ml" ? -1 : 1;
+    ds[0] = "M" + (32 - 9 * sg) + " 62 L" + (32 - 9 * sg) + " 46 L" + (32 + 7 * sg) + " 20";
+    head(32 + 11 * sg, 13, sg > 0 ? -60 : -120);
+  } else {
+    if(key.indexOf("t") >= 0){ ds.push("M32 36 L32 16"); head(32, 4, -90); }
+    if(key.indexOf("l") >= 0){ ds.push("M32 38 Q32 24 19 24"); head(6, 24, 180); }
+    if(key.indexOf("r") >= 0){ ds.push("M32 38 Q32 24 45 24"); head(58, 24, 0); }
+    if(key.indexOf("u") >= 0){ ds.push("M32 42 Q32 22 22 22 Q12 22 12 34 L12 40"); head(12, 53, 90); }
+  }
+  ds.forEach(d => svg.appendChild(sv("path", { d, fill:"none", stroke:"#1b232c", "stroke-width":11, "stroke-linecap":"round", "stroke-linejoin":"round" })));
+  heads.forEach(d => svg.appendChild(sv("path", { d, fill:"#1b232c", stroke:"#1b232c", "stroke-width":4, "stroke-linejoin":"round" })));
+  ds.forEach(d => svg.appendChild(sv("path", { d, fill:"none", stroke:"#ffffff", "stroke-width":6, "stroke-linecap":"round", "stroke-linejoin":"round" })));
+  heads.forEach(d => svg.appendChild(sv("path", { d, fill:"#ffffff" })));
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+function laneLayers(font){
+  const vis = infoOn.spuren ? "visible" : "none", m = (z, a, b) => ["interpolate", ["exponential", 2], ["zoom"], 16, a, 20, b];
+  return [
+    { id:"osm-spur-bus", type:"line", source:"osm-spuren", minzoom:16, filter:["==", ["get", "k"], "bus"], layout:{ visibility:vis, "line-join":"round" },
+      paint:{ "line-color":"#26303b", "line-opacity":0.35, "line-width":m(16, 3.6, 58) } },
+    { id:"osm-spur-velo", type:"line", source:"osm-spuren", minzoom:16, filter:["==", ["get", "k"], "velo"], layout:{ visibility:vis, "line-join":"round" },
+      paint:{ "line-color":"#26303b", "line-opacity":0.3, "line-width":m(16, 1.8, 29) } },
+    { id:"osm-spur-linie", type:"line", source:"osm-spuren", minzoom:16.5, filter:["==", ["get", "k"], "teil"], layout:{ visibility:vis },
+      paint:{ "line-color":mapTheme === "dunkel" || mapTheme === "luftbild" ? "#f2f4f6" : "#5b6672", "line-width":["interpolate", ["linear"], ["zoom"], 16.5, 1, 20, 3], "line-dasharray":[3, 3] } },
+    { id:"osm-spur-pfeil", type:"symbol", source:"osm-spuren", minzoom:17, filter:["==", ["get", "k"], "pfeil"],
+      layout:{ visibility:vis, "icon-image":["concat", "spur-", ["get", "a"]], "icon-rotate":["get", "rot"], "icon-rotation-alignment":"map", "icon-pitch-alignment":"map",
+               "icon-allow-overlap":true, "icon-ignore-placement":true, "icon-size":["interpolate", ["exponential", 2], ["zoom"], 17, 0.4, 20, 3.2] } },
+    { id:"osm-spur-text", type:"symbol", source:"osm-spuren", minzoom:17, filter:["has", "txt"],
+      layout:{ visibility:vis, "text-field":["get", "txt"], "text-font":font, "text-size":11, "symbol-placement":"line", "symbol-spacing":160, "text-keep-upright":true },
+      paint:{ "text-color":"#ffffff", "text-halo-color":"#26303b", "text-halo-width":2 } }
+  ];
 }
 
 // Bild je Maschinenart und Status: Silhouette auf dunklem Grund, Ring in der Statusfarbe (Grösse bleibt beim Zoomen gleich)
@@ -322,6 +533,8 @@ function treeIconUrl(){
    Farben der Zeichen: dunkel auf weiss, nie Statusfarben. */
 const INFOS = [
   { id:"richtung", g:"Strasse", t:"Fahrtrichtungen", d:"Pfeile je Fahrtrichtung, Einbahnstrassen", on:true, layers:["road-dir-one", "road-dir-hin", "road-dir-her"] },
+  { id:"spuren",   g:"Strasse", t:"Fahrspuren und Abbiegepfeile", d:"Spuren, Abbiegepfeile je Spur (ab Zoom 17), Busspuren und Velostreifen, soweit in OpenStreetMap erfasst", on:true, lanes:true,
+    layers:["osm-spur-bus", "osm-spur-velo", "osm-spur-linie", "osm-spur-pfeil", "osm-spur-text"] },
   { id:"zebra",    g:"Strasse", t:"Fussgängerstreifen", d:"Zebrastreifen und andere Übergänge", on:true, ks:["zebra"], z:16 },
   { id:"ampel",    g:"Strasse", t:"Ampeln", d:"Lichtsignale", on:true, ks:["ampel"], z:15.5 },
   { id:"vortritt", g:"Strasse", t:"Stopp und kein Vortritt", d:"Signale an Einmündungen", on:true, ks:["stop", "vortritt"], z:16 },
@@ -337,7 +550,7 @@ const INFOS = [
   { id:"haeuser",  g:"Karte", t:"3D-Häuser", d:"", on:true, layers:["bauten"] },
   { id:"relief",   g:"Karte", t:"Relief", d:"Schattierung des Geländes", on:true, layers:["relief"] },
   { id:"zeichnungen", g:"Baustellen", t:"Zeichnungen", d:"Strassen, Leitungen, Bäume, Flächen der Baustellen", on:true,
-    layers:["dr-belag", "dr-rasen", "dr-area-line", "dr-strasse", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
+    layers:["dr-belag", "dr-rasen", "dr-area-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
   { id:"maschinen", g:"Baustellen", t:"Maschinen", d:"Bilder, 3D-Modelle und Namen", on:true, layers:["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text"] }
 ];
 let infoOn = (()=>{ let s = {}; try{ s = JSON.parse(localStorage.getItem("karteInfos") || "{}") || {}; }catch(e){}
@@ -360,14 +573,19 @@ function setInfo(id, on){
    Fällt der Dienst aus, fehlen nur diese Zeichen, die Karte läuft weiter. */
 const OSM_URL = "https://overpass-api.de/api/interpreter", OSM_CELL = 14, OSM_MAX = 30000;
 let osmCells = {}, osmFeat = [], osmSeen = {}, osmBusy = false, osmState = "", osmTimer = 0;
-const osmWanted = () => INFOS.some(i => i.ks && infoOn[i.id]);
-function osmQuery(s, w, n, e){
+const osmWanted = () => INFOS.some(i => (i.ks || i.lanes) && infoOn[i.id]);
+const lanesWanted = () => !!infoOn.spuren;
+function osmQuery(s, w, n, e, lanes){
   const b = "(" + [s, w, n, e].map(v => v.toFixed(5)).join(",") + ")";
+  const hw = 'way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|busway)(_link)?$"]';
   return "[out:json][timeout:25];(" +
     'node["highway"~"^(crossing|traffic_signals|bus_stop|stop|give_way|street_lamp|mini_roundabout)$"]' + b + ";" +
     'node["man_made"="manhole"]' + b + ';node["emergency"="fire_hydrant"]' + b + ';node["natural"="tree"]' + b + ";" +
     'way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)$"]["maxspeed"]' + b + ";" +
-    'way["junction"="roundabout"]' + b + ';nwr["amenity"="parking"]' + b + ";);out center tags qt;";
+    'way["junction"="roundabout"]' + b + ';nwr["amenity"="parking"]' + b + ";);out center tags qt;" +
+    (lanes ? "(" + ["lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "bus:lanes", "bus:lanes:forward", "bus:lanes:backward",
+                    "busway", "busway:right", "busway:left", "busway:both", "cycleway", "cycleway:right", "cycleway:left", "cycleway:both"]
+                    .map(t => hw + '["' + t + '"]' + b + ";").join("") + ");out geom tags qt;" : "");
 }
 // Ein Element von OpenStreetMap -> Art und kurzer Text (oder null, wenn es nicht gezeigt wird)
 function osmKind(tg){
@@ -387,7 +605,12 @@ function osmKind(tg){
   return null;
 }
 function osmAdd(json){
+  let lanes = false;
   ((json && json.elements) || []).forEach(x=>{
+    if(Array.isArray(x.geometry)){                                  // Strassenstück mit Spuren (zweiter Teil der Anfrage)
+      const lk = "L" + x.type + x.id; if(osmSeen[lk]) return;
+      osmSeen[lk] = 1; laneAdd(x); lanes = true; return;
+    }
     const key = x.type + x.id; if(osmSeen[key] || osmFeat.length >= OSM_MAX) return;
     const lat = x.lat != null ? x.lat : x.center && x.center.lat, lon = x.lon != null ? x.lon : x.center && x.center.lon;
     const k = osmKind(x.tags || {});
@@ -396,6 +619,7 @@ function osmAdd(json){
     osmFeat.push({ type:"Feature", geometry:{ type:"Point", coordinates:[lon, lat] }, properties:{ k:k[0], t:k[1] } });
   });
   const src = lmap && lmap.getSource("osm"); if(src) src.setData({ type:"FeatureCollection", features:osmFeat });
+  const ls = lanes && lmap && lmap.getSource("osm-spuren"); if(ls) ls.setData({ type:"FeatureCollection", features:laneFeat });
 }
 function osmLoad(){
   clearTimeout(osmTimer);
@@ -409,17 +633,17 @@ function osmLoad(){
   let cell = null;
   for(let x = x0; x <= x1 && !cell; x++) for(let y = y0; y <= y1 && !cell; y++){
     const st = osmCells[x + "/" + y];
-    if(!st || (st.err && Date.now() - st.err > 60000)) cell = [x, y];
+    if(!st || (st.err && Date.now() - st.err > 60000) || (st.ok && lanesWanted() && !st.lanes)) cell = [x, y];
   }
   if(!cell) return;
-  const key = cell[0] + "/" + cell[1], m = lmap;
+  const key = cell[0] + "/" + cell[1], m = lmap, withLanes = lanesWanted();
   osmBusy = true; osmCells[key] = { busy:1 }; osmState = "lädt"; infosRefresh();
   const ctl = typeof AbortController === "function" ? new AbortController() : null;
   const kill = setTimeout(()=>{ if(ctl) ctl.abort(); }, 30000);
-  fetch(OSM_URL, { method:"POST", body:"data=" + encodeURIComponent(osmQuery(latOf(cell[1] + 1), lngOf(cell[0]), latOf(cell[1]), lngOf(cell[0] + 1))),
+  fetch(OSM_URL, { method:"POST", body:"data=" + encodeURIComponent(osmQuery(latOf(cell[1] + 1), lngOf(cell[0]), latOf(cell[1]), lngOf(cell[0] + 1), withLanes)),
                    headers:{ "Content-Type":"application/x-www-form-urlencoded" }, signal:ctl ? ctl.signal : undefined })
     .then(r => { if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-    .then(j => { osmCells[key] = { ok:1 }; osmState = "geladen"; if(lmap === m) osmAdd(j); })
+    .then(j => { osmCells[key] = { ok:1, lanes:withLanes }; osmState = "geladen"; if(lmap === m) osmAdd(j); })
     .catch(()=>{ osmCells[key] = { err:Date.now() }; osmState = "nicht erreichbar"; })
     .then(()=>{ clearTimeout(kill); osmBusy = false; infosRefresh(); if(lmap === m) osmTimer = setTimeout(osmLoad, 1200); });
 }
@@ -489,7 +713,7 @@ function modalInfos(){
   infosRefresh = ()=>{
     const s = $("infoState"); if(!s){ infosRefresh = ()=>{}; return; }
     s.textContent = !osmWanted() ? "" : !lmap || !mapReady ? "" : lmap.getZoom() < 15 ? "Zeichen aus OpenStreetMap: näher heranzoomen, dann werden sie geladen."
-      : "Zeichen aus OpenStreetMap: " + (osmState || "bereit") + (osmFeat.length ? " (" + osmFeat.length + " Punkte)" : "") + ".";
+      : "Zeichen aus OpenStreetMap: " + (osmState || "bereit") + (osmFeat.length ? " (" + osmFeat.length + " Punkte" + (laneWays ? ", " + laneWays + " Strassenstücke mit Spuren" : "") + ")" : "") + ".";
   };
   openModal("Ebenen der Karte", body);
   infosRefresh();
@@ -576,6 +800,9 @@ function addMapLayers(){
   add({ id:"parzellen", type:"raster", source:"parzellen", minzoom:15, layout:{ visibility:infoOn.parzellen ? "visible" : "none" }, paint:{ "raster-opacity":0.7 } });
   lmap.addSource("osm", { type:"geojson", data:{ type:"FeatureCollection", features:osmFeat } });
   osmLayers(font).forEach(add);
+  LANE_KEYS.forEach(k => addMapImage("spur-" + k, laneIconUrl(k), 64));
+  lmap.addSource("osm-spuren", { type:"geojson", data:{ type:"FeatureCollection", features:laneFeat } });
+  laneLayers(font).forEach(add);
   MACH_KINDS.forEach(k => ["running", "waiting", "broken", "off"].forEach(st => addMapImage("mi-" + k + "-" + st, machIconUrl(k, st), 64)));
   const g = siteGeo();
   lmap.addSource("site-areas", { type:"geojson", data:g.areas });
@@ -595,15 +822,16 @@ function addMapLayers(){
     paint:{ "fill-pattern":"hatch-rasen", "fill-opacity":dop(1) } });
   add({ id:"dr-area-line", type:"line", source:"drawings", filter:["==", ["geometry-type"], "Polygon"],
     paint:{ "line-color":["get", "color"], "line-width":1.5, "line-opacity":dop(0.9) } });
-  add({ id:"dr-strasse", type:"line", source:"drawings", filter:["==", ["get", "kind"], "strasse"],
+  // Breite in Pixeln aus der Breite in Metern (bw, ohne Angabe 6 m): wie bisher 6 m = 1.6 px bei Zoom 14 und 95 px bei Zoom 20
+  const bwPx = (f14, f20) => ["interpolate", ["exponential", 2], ["zoom"], 14, ["*", ["get", "bw"], f14], 20, ["*", ["get", "bw"], f20]];
+  add({ id:"dr-strasse", type:"line", source:"drawings", maxzoom:16, filter:["==", ["get", "kind"], "strasse"],
     layout:{ "line-cap":"round", "line-join":"round" },
-    paint:{ "line-color":["get", "color"], "line-opacity":dop(0.95),
-            "line-width":["interpolate", ["exponential", 2], ["zoom"], 14, 1.5, 20, 90] } });     // etwa 6 m breit
+    paint:{ "line-color":["get", "color"], "line-opacity":dop(0.95), "line-width":bwPx(0.25, 15) } });     // ab Zoom 16 als 3D-Band (dr-band)
   // Strasse erneuern: rot-weiss gestreift wie ein Absperrband (nicht blinkend, nicht mit "defekt" zu verwechseln).
   // Ganze Strasse etwa 6 m breit, eine Seite halb so breit und zur Seite versetzt.
-  const fullW = ["interpolate", ["exponential", 2], ["zoom"], 14, 1.6, 20, 95];
-  const halfW = ["interpolate", ["exponential", 2], ["zoom"], 14, 0.8, 20, 48];
-  const halfOff = ["interpolate", ["exponential", 2], ["zoom"], 14, ["*", ["get", "off"], 0.4], 20, ["*", ["get", "off"], 24]];
+  const fullW = bwPx(1.6 / 6, 95 / 6);
+  const halfW = bwPx(0.8 / 6, 48 / 6);
+  const halfOff = ["interpolate", ["exponential", 2], ["zoom"], 14, ["*", ["*", ["get", "off"], ["get", "bw"]], 0.4 / 6], 20, ["*", ["*", ["get", "off"], ["get", "bw"]], 4]];
   const ern = ["==", ["get", "kind"], "erneuern"];
   add({ id:"dr-ern-full", type:"line", source:"drawings", filter:["all", ern, ["==", ["get", "w"], 1]],
     paint:{ "line-color":"#d93a3a", "line-width":fullW, "line-opacity":dop(0.95) } });
@@ -637,6 +865,13 @@ function addMapLayers(){
   add({ id:"site-line", type:"line", source:"site-areas", minzoom:13,
     paint:{ "line-color":["case", ["get", "sel"], cssVar("--sel"), ["get", "color"]],
             "line-width":["case", ["get", "sel"], 5, 3], "line-opacity":op(1, 0.25) } });
+  // Gezeichnete Strassen nah als flaches 3D-Band (Fahrbahn, Randstein, Trottoir, Velostreifen, Mittellinie), Grünstreifen schraffiert
+  roadBandLast = roadBandKey();
+  lmap.addSource("road-band", { type:"geojson", data:roadBandGeo() });
+  add({ id:"dr-band", type:"fill-extrusion", source:"road-band", minzoom:16, filter:["!=", ["get", "t"], "gruen"],
+    paint:{ "fill-extrusion-color":["get", "color"], "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
+  add({ id:"dr-band-gruen", type:"fill-extrusion", source:"road-band", minzoom:16, filter:["==", ["get", "t"], "gruen"],
+    paint:{ "fill-extrusion-pattern":"hatch-rasen", "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
   // Bäume, Beschriftung der Zeichnungen, Maschinen
   add({ id:"dr-tree", type:"symbol", source:"drawings", filter:["==", ["get", "kind"], "baum"], minzoom:14,
     layout:{ "icon-image":"baum", "icon-allow-overlap":true, "icon-size":["interpolate", ["linear"], ["zoom"], 14, 0.5, 18, 1.4] },
@@ -766,6 +1001,7 @@ async function initRealMap(cam){
       const f = lmap.queryRenderedFeatures(e.point, { layers:SITE_LAYERS.filter(id => lmap.getLayer(id)) });
       if(!f.length) return;
       const pr = f[0].properties || {};
+      if(pr.drw){ tapDrawing(pr.id); return; }                    // Zeichnung antippen: Bearbeiten (wer darf) oder Angaben
       const mid = pr.mid || (f[0].layer && /^mach-/.test(f[0].layer.id) ? pr.id : null) || (pr.img ? pr.id : null);
       const m = mid ? machines.find(x => String(x.id) === String(mid)) : null;
       selectSite(pr.site || pr.id);
@@ -781,6 +1017,14 @@ async function initRealMap(cam){
   }
 }
 
+// Zeichnung auf der Karte angetippt: Baustelle öffnen, dann "Bearbeiten" (Zeichner und Admins) oder nur die Angaben zeigen
+function tapDrawing(id){
+  const d = drawings.find(x => String(x.id) === String(id));
+  if(!d) return;
+  selectSite(d.site, true);
+  if(canDeleteDrawing(d)) modalEditDrawing(d);
+  else toast(drawingTitle(d) + (drawingMeasure(d) ? ", " + drawingMeasure(d) : "") + ", gezeichnet von " + (d.by || "?") + ". Ändern darf nur, wer gezeichnet hat, oder ein Admin.");
+}
 function set3D(on, keepView){
   is3D = on;
   const b = $("btn3d");
@@ -856,6 +1100,7 @@ function syncMapSites(){
     if(!m || !p) closeMachPopup(); else { machPopup.setLngLat(p.pos); if(machPopup.setDOMContent) machPopup.setDOMContent(machineInfo(m)); }
   }
   const dr = lmap.getSource("drawings"); if(dr) dr.setData(drawingGeo());
+  const rb = lmap.getSource("road-band"), rk = roadBandKey(); if(rb && rk !== roadBandLast){ roadBandLast = rk; rb.setData(roadBandGeo()); }
 }
 
 $("btn3d").onclick = ()=>set3D(!is3D);

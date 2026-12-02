@@ -1,7 +1,7 @@
 import re
 import os
 from playwright.sync_api import sync_playwright
-import json
+import json, math
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 URL = "file://" + os.path.join(os.path.dirname(DIR), "public", "index.html")
@@ -301,6 +301,14 @@ with sync_playwright() as p:
     wr = pg.locator("#detail .drow", has_text="Wasserleitung · neu · Hauptleitung")
     wr.locator("button.danger").click(); wr.locator("button.danger").click(); pg.wait_for_timeout(300)
     check("Live: eigene Zeichnung loeschen entfernt sie in der Datenbank", pg.evaluate("window.__db.drawings.length") == 0)
+    pg.click("#drawBtn"); pg.fill("#drawBreite", "7"); pg.click("#dk-strasse")
+    pg.evaluate("__mapClick(47.2271, 8.8404)"); pg.evaluate("__mapClick(47.2275, 8.8410)"); pg.click("#drawDone"); pg.wait_for_timeout(300)
+    srow = [r for r in pg.evaluate("window.__db.drawings") if r["kind"] == "strasse"]
+    check("Live: Strasse mit Breite in der Datenbank", len(srow) == 1 and srow[0]["breite"] == 7, str(srow))
+    pg.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); pg.click("#qs-rechts-add"); pg.click("#edSave"); pg.wait_for_timeout(300)
+    srow = [r for r in pg.evaluate("window.__db.drawings") if r["kind"] == "strasse"]
+    check("Live: Querschnitt in der Datenbank", srow[0]["querschnitt"] == {"links": [], "rechts": [{"t": "trottoir", "b": 2}]} and "Trottoir 2 m" in pg.inner_text("#detail"), str(srow[0].get("querschnitt")))
+    sr = pg.locator("#detail .drow", has_text="Strasse / Weg"); sr.locator("button.danger").click(); sr.locator("button.danger").click(); pg.wait_for_timeout(300)
 
     # Baustelle ueber Kartenklick
     pg.click("#addSiteBtn"); pg.fill("#f-name", "Park Nord")
@@ -914,6 +922,16 @@ with sync_playwright() as p:
     oc.click("#spartenBtn"); oc.select_option("#f-sparte", "tief"); oc.click("#spSave"); oc.wait_for_timeout(300)
     check("Alte DB: Hauptsparte aendern geht weiter", oc.evaluate("window.__db.sites.find(s => s.name === 'Ohne Spalte').sparte") == "tief" and oc.locator("#modal").count() == 0)
     check("Alte DB: ohne Tabelle drawings steht ein Hinweis, die Seite laeuft weiter", "Zeichnen braucht ein Datenbank-Update" in oc.inner_text("#detail"))
+    ob = new_page(b, True); ob.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noDrawCols=['breite','querschnitt'];")
+    ob.goto(URL + "?modus=3d"); ob.wait_for_timeout(800)
+    ob.click("#drawBtn"); ob.fill("#drawBreite", "7"); ob.click("#dk-strasse"); ob.evaluate("__mapClick(47.23, 8.83)"); ob.evaluate("__mapClick(47.231, 8.831)"); ob.click("#drawDone"); ob.wait_for_timeout(300)
+    check("Alte DB: Strasse mit Breite ohne Spalte -> Hinweis, nichts gespeichert", "Datenbank-Update" in ob.inner_text("#toast") and len(ob.evaluate("window.__db.drawings")) == 0 and ob.locator("#drawBar").is_visible())
+    ob.click("#drawCancel"); ob.click("#drawBtn"); ob.click("#dk-strasse"); ob.evaluate("__mapClick(47.23, 8.83)"); ob.evaluate("__mapClick(47.231, 8.831)"); ob.click("#drawDone"); ob.wait_for_timeout(300)
+    check("Alte DB: Strasse ohne Breite wird gespeichert", len(ob.evaluate("window.__db.drawings")) == 1)
+    ob.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); ob.fill("#edNotiz", "Belag"); ob.click("#edSave"); ob.wait_for_timeout(300)
+    check("Alte DB: Bearbeiten ohne Breite geht weiter", ob.evaluate("window.__db.drawings[0].notiz") == "Belag" and ob.locator("#modal").count() == 0)
+    ob.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); ob.click("#qs-rechts-add"); ob.click("#edSave"); ob.wait_for_timeout(300)
+    check("Alte DB: Querschnitt ohne Spalte -> Hinweis zum Datenbank-Update", "Datenbank-Update" in ob.inner_text("#toast") and ob.locator("#modal").count() == 1)
     pv = new_page(b, True); pv.add_init_script(SEED); pv.goto(URL + "?modus=leicht"); pv.wait_for_timeout(600)
     check("Passwort: im Login steht 'Passwort vergessen?' (grosser Knopf)", pv.locator("#forgotBtn").is_visible() and pv.evaluate("document.querySelector('#forgotBtn').getBoundingClientRect().height") >= 40)
     pv.fill("#aMail", "chef@firma.test"); pv.click("#forgotBtn")
@@ -1345,6 +1363,98 @@ with sync_playwright() as p:
     check("Erneuern: von Hand zeichnen uebernimmt die Tipps", z.evaluate("drawState.manual") is True and len(z.evaluate("drawState.pts")) == 2 and not z.locator("#drawDone").is_disabled() and not z.locator("#drawManual").is_visible())
     z.click("#drawCancel")
     z.evaluate("window.__mapRoads = [];")
+
+    # ---- Strasse / Weg: einrasten, glaetten, Breite, Querschnitt, 3D-Band, Punkt einfuegen, antippen
+    print("=== STRASSEN ===")
+    z.evaluate("""window.__mapRoads = [
+      { properties:{ class:'minor' }, geometry:{ type:'LineString', coordinates:[[8.8400,47.2300],[8.8420,47.2300],[8.8440,47.2300],[8.8460,47.2300]] } },
+      { properties:{ class:'minor' }, geometry:{ type:'LineString', coordinates:[[8.8440,47.2280],[8.8440,47.2300],[8.8440,47.2320]] } }
+    ];""")
+    z.evaluate("selectSite('s3')"); z.click("#drawBtn"); z.fill("#drawBreite", "8"); z.click("#dk-strasse"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.23005, 8.8405)"); z.evaluate("__mapClick(47.2315, 8.84405)"); z.wait_for_timeout(50)
+    pts = z.evaluate("drawState.pts")
+    check("Strasse / Weg: Punkte nahe der Strasse rasten ein, die Linie folgt der Strasse um die Ecke", pts[0] == [8.8405, 47.23] and [8.844, 47.23] in pts and abs(pts[-1][0] - 8.844) < 1e-9 and "2 von 2 Punkten eingerastet" in z.inner_text("#drawText"), str(pts))
+    z.evaluate("__mapClick(47.2330, 8.8480)"); z.wait_for_timeout(50)
+    pts = z.evaluate("drawState.pts")
+    check("Strasse / Weg: Punkt neben jeder Strasse bleibt, wo er ist (neuer Weg), kein Fehler", pts[-1] == [8.848, 47.233] and not z.locator("#drawDone").is_disabled() and "2 von 3" in z.inner_text("#drawText"), z.inner_text("#drawText"))
+    check("Strasse / Weg: 'Von Hand zeichnen' und 'Kurven glätten' stehen zur Wahl", z.locator("#drawManual").is_visible() and z.locator("#drawSmooth").is_visible())
+    z.click("#drawSmooth"); z.wait_for_timeout(50)
+    sm = z.evaluate("drawPts(drawState)")
+    pv_line = max(len(f["geometry"]["coordinates"]) for f in z.evaluate("__mapData['draw-preview'].features") if f["geometry"]["type"] == "LineString")
+    check("Kurven glaetten: mehr Punkte, Anfang und Ende bleiben, Vorschau geglaettet", len(sm) > len(pts) and sm[0] == pts[0] and sm[-1] == pts[-1] and "on" in z.get_attribute("#drawSmooth", "class") and pv_line == len(sm), str(len(sm)))
+    z.click("#drawDone"); z.wait_for_timeout(100)
+    st8 = z.evaluate("drawings.filter(d => d.kind === 'strasse' && d.breite === 8)")
+    check("Strasse / Weg: mit Breite 8 m und geglaettet gespeichert", len(st8) == 1 and len(st8[0]["geom"]["coordinates"]) == len(sm), str(len(st8)))
+    rid = st8[0]["id"]
+    fp = [f["properties"] for f in z.evaluate("__mapData.drawings.features") if f["properties"]["id"] == rid]
+    check("Strasse / Weg: Linie auf der Karte so breit wie gezeichnet (bis Zoom 16)", fp and fp[0]["bw"] == 8 and z.evaluate("__mapLayers['dr-strasse'].maxzoom") == 16 and "bw" in json.dumps(z.evaluate("__mapLayers['dr-strasse'].paint['line-width']")))
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    bt = sorted(set(f["properties"]["t"] for f in band))
+    check("3D-Band: ab Zoom 16 Fahrbahn, Randstein und gestrichelte Mittellinie", bt == ["fahrbahn", "mark", "rand"] and z.evaluate("__mapLayers['dr-band'].type") == "fill-extrusion" and z.evaluate("__mapLayers['dr-band'].minzoom") == 16
+          and len([f for f in band if f["properties"]["t"] == "rand"]) == 2 and len([f for f in band if f["properties"]["t"] == "mark"]) > 10, str(bt))
+    fb = [f for f in band if f["properties"]["t"] == "fahrbahn"][0]
+    r0, p0 = fb["geometry"]["coordinates"][0][0], st8[0]["geom"]["coordinates"][0]
+    dm = math.hypot((r0[0] - p0[0]) * 111320 * math.cos(math.radians(p0[1])), (r0[1] - p0[1]) * 110574)
+    check("3D-Band: Fahrbahn 8 m breit (Rand 4 m neben der Linie), Randstein hoeher als die Fahrbahn", abs(dm - 4) < 0.05 and max(f["properties"]["top"] for f in band if f["properties"]["t"] == "rand") > fb["properties"]["top"], str(dm))
+    statusc = set(z.evaluate("['--ok','--wait','--bad','--off'].map(cssVar)"))
+    # Querschnitt im Fenster "Bearbeiten"
+    z.click("#ed-" + rid); z.wait_for_timeout(50)
+    check("Querschnitt: Fenster zeigt Breite, Zeichnung und Text", z.input_value("#edBreite") == "8" and z.locator("#qsBox svg.qssvg").count() == 1 and "Fahrbahn 8 m" in z.inner_text("#qsBox"))
+    z.click("#qs-rechts-add"); z.select_option("#qs-rechts-t-0", "velo"); z.fill("#qs-rechts-b-0", "1.5"); z.dispatch_event("#qs-rechts-b-0", "change")
+    z.click("#qs-rechts-add"); z.click("#qs-links-add"); z.select_option("#qs-links-t-0", "gruen"); z.fill("#qs-links-b-0", "1.5"); z.dispatch_event("#qs-links-b-0", "change")
+    z.click("#qs-links-add"); z.click("#qs-links-del-1"); z.wait_for_timeout(50)
+    check("Querschnitt: Vorschau rechnet mit (gesamt 13 m)", "gesamt 13 m" in z.inner_text("#qsBox") and z.locator("#qs-links-t-1").count() == 0, z.inner_text("#qsBox"))
+    z.click("#edSave"); z.wait_for_timeout(100)
+    q = z.evaluate("id => drawings.find(d => d.id === id).querschnitt", rid)
+    check("Querschnitt: gespeichert (links Gruenstreifen, rechts Velostreifen und Trottoir)", q == {"links": [{"t": "gruen", "b": 1.5}], "rechts": [{"t": "velo", "b": 1.5}, {"t": "trottoir", "b": 2}]}, str(q))
+    check("Querschnitt: Liste nennt alle Teile von links nach rechts", "Querschnitt: Grünstreifen 1,5 m | Fahrbahn 8 m | Velostreifen 1,5 m | Trottoir 2 m · gesamt 13 m" in z.inner_text("#detail"))
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    bt = sorted(set(f["properties"]["t"] for f in band))
+    check("3D-Band: Teile aus dem Querschnitt (Velostreifen mit Linie, Trottoir und Gruenstreifen hinter dem Randstein)", bt == ["fahrbahn", "gruen", "mark", "rand", "trottoir", "velo"] and len([f for f in band if f["properties"]["t"] == "rand"]) == 2, str(bt))
+    check("3D-Band: Farben neutral (keine Statusfarben), Gruenstreifen schraffiert", not (set(f["properties"]["color"] for f in band) & statusc) and z.evaluate("__mapLayers['dr-band-gruen'].paint['fill-extrusion-pattern']") == "hatch-rasen")
+    z.click("#ed-" + rid); z.select_option("#edRichtung", "hin"); z.click("#edSave"); z.wait_for_timeout(100)
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    check("3D-Band: Einbahn ohne Mittellinie", not any(f["properties"]["t"] == "mark" and len(f["geometry"]["coordinates"][0]) <= 6 and f["properties"]["top"] == 0.05 and abs(f["geometry"]["coordinates"][0][0][1] - 47.23) < 3e-6 for f in band) and len([f for f in band if f["properties"]["t"] == "mark"]) == 1)
+    z.click("#ed-" + rid); z.fill("#edBreite", "0.5"); z.click("#edSave"); z.wait_for_timeout(50)
+    check("Querschnitt: Breite unter 1 m wird nicht gespeichert", z.locator("#modal").count() == 1 and z.evaluate("id => drawings.find(d => d.id === id).breite", rid) == 8)
+    z.click("#modal .cardhead button")
+    # Punkt mitten in eine Linie einfuegen, Zeichnung antippen
+    z.click("#drawBtn"); z.click("#dk-hecke")
+    z.evaluate("__mapClick(47.2250, 8.8200)"); z.evaluate("__mapClick(47.2250, 8.8240)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    hid = z.evaluate("drawings.filter(d => d.kind === 'hecke').slice(-1)[0].id")
+    z.click("#ed-" + hid); z.click("#edGeom"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.2250, 8.8220)"); z.wait_for_timeout(50)
+    check("Verlauf aendern: Tipp auf die Linie fuegt dort einen Punkt ein (markiert)", z.evaluate("drawState.pts.length") == 3 and z.evaluate("drawState.pts[1]") == [8.822, 47.225] and z.evaluate("drawState.sel") == 1)
+    z.evaluate("__mapClick(47.2254, 8.8221)"); z.click("#drawSmooth"); z.wait_for_timeout(50)
+    check("Verlauf aendern: eingefuegten Punkt verschieben, dann glaetten (zuruecknehmbar)", z.evaluate("drawState.pts.length") > 3 and z.evaluate("drawState.hist.length") == 3)
+    z.click("#drawUndo"); z.click("#drawDone"); z.wait_for_timeout(100)
+    check("Verlauf aendern: gespeichert mit dem eingefuegten Punkt", z.evaluate("id => drawings.find(d => d.id === id).geom.coordinates", hid) == [[8.82, 47.225], [8.8221, 47.2254], [8.824, 47.225]])
+    z.evaluate("([id]) => __mapClickFeature({ id, drw:true, site:'s3' })", [hid]); z.wait_for_timeout(100)
+    check("Karte: Zeichnung antippen oeffnet 'Bearbeiten'", z.locator("#modal").count() == 1 and "Bearbeiten: Hecke" in z.inner_text("#modal") and z.evaluate("selected") == "s3")
+    z.click("#modal .cardhead button")
+    z.evaluate("window.__mapRoads = [];")
+    # Fahrspuren aus OpenStreetMap
+    check("Spuren: Overpass-Anfrage holt Strassen mit lanes/turn:lanes/Busspur/Velostreifen (mit Verlauf)", "turn%3Alanes" in osm_calls[0] and "out%20geom" in osm_calls[0])
+    z.evaluate("""osmAdd({ elements:[{ type:'way', id:91, tags:{ highway:'primary', lanes:'3', 'lanes:forward':'2', 'lanes:backward':'1', 'turn:lanes:forward':'left|through;right', 'cycleway:right':'lane', 'busway:left':'lane' },
+      geometry:[{ lat:47.2300, lon:8.8400 }, { lat:47.2300, lon:8.8420 }] }, { type:'way', id:92, tags:{ highway:'secondary', oneway:'yes', 'turn:lanes':'left;through|slight_right|none' },
+      geometry:[{ lat:47.2310, lon:8.8400 }, { lat:47.2330, lon:8.8400 }] }] })""")
+    lf = z.evaluate("__mapData['osm-spuren'].features")
+    ar = [f for f in lf if f["properties"]["k"] == "pfeil"]
+    ar91 = sorted([f for f in ar if abs(f["geometry"]["coordinates"][1] - 47.23) < 1e-4], key=lambda f: -f["geometry"]["coordinates"][1])
+    check("Spuren: Abbiegepfeil je Spur (links, geradeaus+rechts), in Fahrtrichtung kurz vor dem Ende", [f["properties"]["a"] for f in ar91] == ["l", "tr"] and all(abs(f["properties"]["rot"] - 90) < 0.5 for f in ar91)
+          and all(8.8415 < f["geometry"]["coordinates"][0] < 8.8418 for f in ar91), str([(f["properties"], f["geometry"]["coordinates"]) for f in ar91]))
+    lat_off = [round((47.23 - f["geometry"]["coordinates"][1]) * 110574, 1) for f in ar91]
+    check("Spuren: Rechtsverkehr, Spuren 3 m breit rechts der Mitte (1.5 m und 4.5 m)", lat_off == [1.5, 4.5], str(lat_off))
+    ar92 = [f["properties"] for f in ar if f["geometry"]["coordinates"][1] > 47.2305]
+    check("Spuren: Einbahn mit drei Spuren, 'none' ohne Pfeil, Richtung Norden", sorted(x["a"] for x in ar92) == ["lt", "r"] and all(abs(x["rot"]) < 0.5 or abs(x["rot"] - 360) < 0.5 for x in ar92), str(ar92))
+    ks = [f["properties"]["k"] for f in lf]
+    check("Spuren: Trennlinien, Busspur und Velostreifen mit Text", ks.count("teil") == 3 and ks.count("bus") == 1 and ks.count("velo") == 1 and set(f["properties"].get("txt") for f in lf if f["properties"]["k"] in ("bus", "velo")) == {"BUS", "Velo"})
+    ly = z.evaluate("__mapLayers")
+    check("Spuren: Pfeile erst ab Zoom 17, Bilder fuer alle Pfeilarten, dunkel/weiss statt Statusfarben", ly["osm-spur-pfeil"]["minzoom"] == 17 and ly["osm-spur-pfeil"]["layout"]["icon-rotation-alignment"] == "map"
+          and all(("spur-" + k) in z.evaluate("Object.keys(__mapImages)") for k in ["l", "t", "r", "tr", "lt", "ltr", "u", "ml", "mr"]) and ly["osm-spur-bus"]["paint"]["line-color"] not in statusc)
+    z.click("#btnInfos"); z.wait_for_timeout(50); z.click("#info-spuren"); z.wait_for_timeout(50)
+    check("Spuren: Schalter in 'Ebenen' blendet Spuren und Pfeile aus", z.evaluate("__mapLayers['osm-spur-pfeil'].layout.visibility") == "none" and z.evaluate("__mapLayers['osm-spur-bus'].layout.visibility") == "none")
+    z.click("#info-spuren"); z.click("#modal .cardhead button")
 
     z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: im Modus Leicht steht die Liste mit Hinweis, ohne Karte", "Abwasser · DN 300" in z.inner_text("#detail") and "Zeichnen geht im Modus 3D" in z.inner_text("#detail") and z.locator("#drawBtn").count() == 0)

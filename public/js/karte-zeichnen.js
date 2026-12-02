@@ -5,7 +5,8 @@ function startDrawing(s, kind, label, extra){
   if(!lmap || !mapReady) return;
   closeModal();
   extra = extra || {};
-  drawState = { site:s.id, kind, label:label || "", pts:[], taps:[], manual:false, seite:"beide", err:"", richtung:"beide", zustand:extra.zustand || "", notiz:extra.notiz || "", sel:-1, hist:[] };
+  drawState = { site:s.id, kind, label:label || "", pts:[], taps:[], manual:false, seite:"beide", err:"", richtung:"beide", zustand:extra.zustand || "", notiz:extra.notiz || "", sel:-1, hist:[],
+    smooth:false, breite:hasBreite(kind) ? numOrNull(extra.breite) : null };
   $("drawBar").hidden = false; $("map").classList.add("picking");
   const c = siteCenter(s);
   flyCam(c, Math.max(lmap.getZoom(), 17), null, 900);
@@ -18,12 +19,38 @@ function startEditGeom(d){
   if(!lmap || !mapReady || !d.geom) return;
   closeModal();
   const g = d.geom, pts = g.type === "Point" ? [g.coordinates.slice()] : g.type === "Polygon" ? g.coordinates[0].slice(0, -1).map(p => p.slice()) : g.coordinates.map(p => p.slice());
-  drawState = { site:d.site, kind:d.kind, label:d.label, pts, taps:[], manual:true, seite:d.seite, err:"", richtung:d.richtung, zustand:d.zustand, notiz:d.notiz, edit:d.id, sel:-1, hist:[] };
+  drawState = { site:d.site, kind:d.kind, label:d.label, pts, taps:[], manual:true, seite:d.seite, err:"", richtung:d.richtung, zustand:d.zustand, notiz:d.notiz, edit:d.id, sel:-1, hist:[],
+    smooth:false, breite:d.breite };
   $("drawBar").hidden = false; $("map").classList.add("picking");
   flyCam(pts[0], Math.max(lmap.getZoom(), 17), null, 900);
   $("map").scrollIntoView({ behavior:"smooth", block:"center" });
   syncMapSites();                                             // die alte Linie verschwindet, solange bearbeitet wird
   updateDrawing();
+}
+// Rastet die Art auf das Strassennetz ein? "Strasse erneuern" immer (snap), "Strasse / Weg" wo es eine Strasse gibt (rast)
+const snapsTo = (d, k) => (k.snap || k.rast) && !d.manual;
+/* Kurven glätten (Chaikin, zwei Durchgänge): jede Ecke wird durch zwei Punkte ersetzt, Anfang und Ende bleiben.
+   Höchstens 500 Punkte (Grenze der Datenbank), sonst bleibt die Linie, wie sie ist. */
+function smoothLine(pts, closed){
+  let p = pts.map(q => q.slice());
+  for(let it = 0; it < 2; it++){
+    const n = p.length, out = closed ? [] : [p[0]];
+    if(n < 3) return p;
+    const last = closed ? n : n - 1;
+    for(let i = 0; i < last; i++){
+      const a = p[i], b = p[(i + 1) % n];
+      out.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+    }
+    if(!closed){ out.splice(1, 1); out.splice(out.length - 1, 1); out.push(p[n - 1]); }
+    if(out.length > 500) return p;
+    p = out;
+  }
+  return p.map(q => [Math.round(q[0] * 1e7) / 1e7, Math.round(q[1] * 1e7) / 1e7]);
+}
+// Punkte, wie sie gespeichert werden (mit "Kurven glätten" geglättet)
+function drawPts(d){
+  const g = DRAW_KINDS[d.kind].g;
+  return d.smooth && g !== "point" && d.pts.length >= 3 ? smoothLine(d.pts, g === "area") : d.pts;
 }
 // Punkt der Zeichnung in der Nähe eines Tipps (höchstens 16 Pixel), sonst -1
 function nearPoint(pts, p){
@@ -32,31 +59,59 @@ function nearPoint(pts, p){
   pts.forEach((q, i)=>{ const b = lmap.project(q), dd = Math.hypot(a.x - b.x, a.y - b.y); if(dd <= bd){ bd = dd; best = i; } });
   return best;
 }
+// Abschnitt der Linie (oder Fläche) in der Nähe eines Tipps (höchstens 14 Pixel, nicht an den Enden): Index des ersten Punkts, sonst -1
+function nearSegment(pts, p, closed){
+  if(!lmap.project || pts.length < 2) return -1;
+  const a = lmap.project(p), q = pts.map(x => lmap.project(x)); let best = -1, bd = 14;
+  const n = closed ? pts.length : pts.length - 1;
+  for(let i = 0; i < n; i++){
+    const A = q[i], B = q[(i + 1) % pts.length], dx = B.x - A.x, dy = B.y - A.y, L2 = dx * dx + dy * dy;
+    if(!L2) continue;
+    const t = ((a.x - A.x) * dx + (a.y - A.y) * dy) / L2;
+    if(t <= 0.05 || t >= 0.95) continue;
+    const dd = Math.hypot(A.x + t * dx - a.x, A.y + t * dy - a.y);
+    if(dd <= bd){ bd = dd; best = i; }
+  }
+  return best;
+}
 function drawTap(p){
-  const d = drawState;
+  const d = drawState, k = DRAW_KINDS[d.kind];
   if(d.edit){
-    const g = DRAW_KINDS[d.kind].g, i = nearPoint(d.pts, p);
+    const g = k.g, i = nearPoint(d.pts, p);
     if(i >= 0 && d.sel < 0){ d.sel = i; }
     else if(i >= 0 && i === d.sel){ d.sel = -1; }
     else if(i >= 0){ d.sel = i; }
     else {
+      const seg = d.sel < 0 && g !== "point" && d.pts.length < 500 ? nearSegment(d.pts, p, g === "area") : -1;
       d.hist.push(d.pts.map(q => q.slice()));
       if(d.sel >= 0){ d.pts[d.sel] = p; d.sel = -1; }
       else if(g === "point") d.pts[0] = p;
+      else if(seg >= 0){ d.pts.splice(seg + 1, 0, p); d.sel = seg + 1; }   // Punkt mitten in die Linie einfügen (danach markiert, zum Verschieben)
       else d.pts.push(p);
     }
     updateDrawing();
     return;
   }
-  if(DRAW_KINDS[d.kind].snap && !d.manual){ d.taps.push(p); recomputeSnap(); }
+  if(snapsTo(d, k)){ d.taps.push(p); if(k.snap) recomputeSnap(); else recomputeRast(); }
   else d.pts.push(p);
   updateDrawing();
 }
 function drawUndo(){
   const d = drawState; if(!d) return;
   if(d.edit){ if(d.hist.length){ d.pts = d.hist.pop(); d.sel = -1; } updateDrawing(); return; }
-  if(DRAW_KINDS[d.kind].snap && !d.manual){ d.taps.pop(); recomputeSnap(); }
+  const k = DRAW_KINDS[d.kind];
+  if(snapsTo(d, k)){ d.taps.pop(); if(k.snap) recomputeSnap(); else recomputeRast(); }
   else d.pts.pop();
+  updateDrawing();
+}
+// "Kurven glätten": beim Zeichnen ein Schalter (gespeichert wird geglättet), beim Bearbeiten ein Schritt (zurücknehmbar)
+function drawSmoothTap(){
+  const d = drawState; if(!d) return;
+  if(d.edit){
+    const g = DRAW_KINDS[d.kind].g, sm = smoothLine(d.pts, g === "area");
+    if(sm.length === d.pts.length){ toast("Die Linie hat schon zu viele Punkte zum Glätten.", true); return; }
+    d.hist.push(d.pts.map(q => q.slice())); d.pts = sm; d.sel = -1;
+  } else d.smooth = !d.smooth;
   updateDrawing();
 }
 function drawDelPoint(){
@@ -89,9 +144,32 @@ function recomputeSnap(){
   }
   d.pts = path.filter((p, i) => i === 0 || p[0] !== path[i-1][0] || p[1] !== path[i-1][1]);
 }
+/* "Strasse / Weg": Tipps nahe an einer Strasse der Karte (höchstens 20 m) rasten auf die Strasse ein, zwischen zwei
+   eingerasteten Tipps folgt die Linie der Strasse (wenn der Weg nicht viel länger ist als die gerade Linie).
+   Tipps neben jeder Strasse (z. B. ein neuer Weg) bleiben, wo sie sind. Ohne Kartendaten: gerade Linie, kein Fehler. */
+function recomputeRast(){
+  const d = drawState;
+  d.err = ""; d.pts = [];
+  if(!d.taps.length) return;
+  const xs = d.taps.map(p => p[0]), ys = d.taps.map(p => p[1]);
+  const net = roadNet([Math.min.apply(null, xs), Math.min.apply(null, ys), Math.max.apply(null, xs), Math.max.apply(null, ys)]);
+  const snaps = d.taps.map(p => net ? snapToNet(net, p, 20) : null);
+  let path = [snaps[0] ? snaps[0].q : d.taps[0]];
+  for(let i = 1; i < d.taps.length; i++){
+    const a = snaps[i-1], b = snaps[i], end = b ? b.q : d.taps[i];
+    let leg = null;
+    if(a && b){
+      leg = routeOnNet(net, a, b);
+      if(leg && geoLen(leg) > 1.5 * geoLen([a.q, b.q]) + 30) leg = null;      // Umweg über andere Strassen: lieber gerade
+    }
+    path = path.concat(leg ? leg.slice(1) : [end]);
+  }
+  d.pts = path.filter((p, i) => i === 0 || p[0] !== path[i-1][0] || p[1] !== path[i-1][1]);
+  d.rastN = snaps.filter(Boolean).length;
+}
 function updateDrawing(){
   if(!drawState) return;
-  const d = drawState, k = DRAW_KINDS[d.kind], n = d.pts.length, snap = k.snap && !d.manual;
+  const d = drawState, k = DRAW_KINDS[d.kind], n = d.pts.length, snap = k.snap && !d.manual, rast = k.rast && !d.manual;
   const need = k.g === "line" ? 2 : k.g === "area" ? 3 : 1;
   const what = k.g === "point" ? (n === 1 ? "1 " + k.t : n + " × " + k.t) : n + (n === 1 ? " Punkt" : " Punkte");
   let txt;
@@ -99,19 +177,26 @@ function updateDrawing(){
     txt = "Bearbeiten (" + k.t + "): " + (k.g === "point" ? "Tippe auf die neue Stelle. " : d.sel >= 0 ? "Punkt " + (d.sel + 1) + " ist markiert: jetzt die neue Stelle antippen, oder \"Punkt löschen\". "
       : "Punkt antippen, dann die neue Stelle antippen. Ein Tipp daneben hängt am Ende einen Punkt an. ")
       + (k.g === "line" && n >= 2 ? "Länge " + drawingMeasure({ geom:{ type:"LineString", coordinates:d.pts } }) + "." : "");
+  } else if(rast){
+    txt = k.t + ": Punkte der Reihe nach tippen. Nahe an einer Strasse der Karte rastet der Punkt ein und die Linie folgt der Strasse. "
+      + (n >= 2 ? "Länge " + drawingMeasure({ geom:{ type:"LineString", coordinates:drawPts(d) } }) + (d.rastN ? " (" + d.rastN + " von " + d.taps.length + " Punkten eingerastet)" : "") + "." : d.taps.length ? "Jetzt den nächsten Punkt antippen." : "");
   } else if(snap){
     txt = k.t + ": Tippe auf den Anfang und dann auf das Ende des Abschnitts, weitere Tipps verlängern. Die Linie folgt der Strasse. ";
-    txt += d.err ? d.err : n >= 2 ? "Länge " + drawingMeasure({ geom:{ type:"LineString", coordinates:d.pts } }) + "." : (d.taps.length ? "Jetzt das Ende antippen." : "");
+    txt += d.err ? d.err : n >= 2 ? "Länge " + drawingMeasure({ geom:{ type:"LineString", coordinates:drawPts(d) } }) + "." : (d.taps.length ? "Jetzt das Ende antippen." : "");
   } else {
     txt = k.t + ": " + (k.g === "point" ? "jeder Tipp auf die Karte setzt einen. " : "Punkte der Reihe nach auf die Karte tippen. ")
       + "Bisher " + what + (n < need ? " (mindestens " + need + ")." : ".");
   }
   $("drawText").textContent = txt;
   $("drawDone").disabled = n < need || (snap && !!d.err);
-  $("drawUndo").disabled = d.edit ? d.hist.length === 0 : snap ? d.taps.length === 0 : n === 0;
+  $("drawUndo").disabled = d.edit ? d.hist.length === 0 : snap || rast ? d.taps.length === 0 : n === 0;
   $("drawUndo").textContent = d.edit ? "Schritt zurück" : "Letzten Punkt zurück";
   $("drawDone").textContent = d.edit ? "Speichern" : "Fertig";
-  $("drawManual").hidden = !snap;
+  $("drawManual").hidden = !(snap || rast);
+  const sm = $("drawSmooth");
+  sm.hidden = !(k.g !== "point" && n >= 3);
+  sm.classList.toggle("on", !!d.smooth && !d.edit);
+  sm.setAttribute("aria-pressed", d.smooth && !d.edit ? "true" : "false");
   $("drawDel").hidden = !(d.edit && d.sel >= 0 && n > need);
   // Fahrtrichtung wählen (gezeichnete Strasse, sobald es eine Linie gibt; beim Bearbeiten im Fenster "Bearbeiten")
   const dirs = $("drawDirs");
@@ -288,11 +373,12 @@ async function finishDrawing(){
   let geoms = [];
   if(k.g === "point") geoms = d.pts.map(p => ({ type:"Point", coordinates:p }));
   else if(k.g === "line" && d.pts.length >= 2){
-    let line = d.pts;
+    let line;
+    line = drawPts(d);
     if(line.length > 500){ const step = Math.ceil(line.length / 499); line = line.filter((p, i) => i % step === 0).concat([line[line.length - 1]]); }   // sehr lange Strecken ausdünnen
     geoms = [{ type:"LineString", coordinates:line }];
   }
-  else if(k.g === "area" && d.pts.length >= 3) geoms = [{ type:"Polygon", coordinates:[d.pts.slice(0, 500).concat([d.pts[0]])] }];
+  else if(k.g === "area" && d.pts.length >= 3){ const ring = drawPts(d).slice(0, 500); geoms = [{ type:"Polygon", coordinates:[ring.concat([ring[0]])] }]; }
   if(!geoms.length || !s) return;
   $("drawDone").disabled = true;
   if(d.edit){
@@ -301,7 +387,7 @@ async function finishDrawing(){
     if(done || !cur) endDrawing(); else updateDrawing();
     return;
   }
-  const ok = await addDrawings(s, d.kind, geoms, d.label, d.seite, { richtung:d.richtung, zustand:d.zustand, notiz:d.notiz });
+  const ok = await addDrawings(s, d.kind, geoms, d.label, d.seite, { richtung:d.richtung, zustand:d.zustand, notiz:d.notiz, breite:d.breite });
   if(ok) endDrawing(); else updateDrawing();
 }
 
@@ -309,5 +395,6 @@ $("drawUndo").onclick = drawUndo;
 $("drawManual").onclick = ()=>{ if(drawState){ drawState.manual = true; drawState.pts = drawState.taps.slice(); drawState.taps = []; drawState.err = ""; updateDrawing(); } };
 $("drawDone").onclick = finishDrawing;
 $("drawDel").onclick = drawDelPoint;
+$("drawSmooth").onclick = drawSmoothTap;
 $("drawCancel").onclick = endDrawing;
 document.addEventListener("keydown", e=>{ if(e.key === "Escape" && drawState) endDrawing(); });

@@ -172,6 +172,11 @@
         if(this.op === "select" && /foto_pfad/.test(this.cols || "")) return colErr;
         if((this.op === "insert" || this.op === "update") && this.row && "foto_pfad" in this.row) return colErr;
       }
+      // Alte Datenbank ohne neuere Spalten an drawings (schema.sql noch nicht erneut ausgefuehrt), z. B. db.noDrawCols = ["breite", "querschnitt"]
+      if(db.noDrawCols && this.t === "drawings"){
+        const bad = db.noDrawCols.find(c => (this.op === "select" && new RegExp("\\b" + c + "\\b").test(this.cols || "")) || ((this.op === "insert" || this.op === "update") && this.row && [].concat(this.row).some(r => c in r)));
+        if(bad) return { data:null, error:{ code:"42703", message:"column drawings." + bad + " does not exist" } };
+      }
       if(this.t === "machines" && (this.op === "update" || this.op === "insert") && this.row && this.row.foto_pfad && !/^[0-9a-f-]{36}\/[0-9]{10,16}\.jpg$/.test(this.row.foto_pfad))
         return { data:null, error:{ message:"new row for relation \"machines\" violates check constraint \"machines_foto_check\"" } };
       const T = db[this.t];
@@ -195,7 +200,7 @@
           if(this.t === "machines") stamp(row, null);
           if(this.t === "drawings"){                                          // wie der Trigger drawings_stamp und die Pruefung
             row.author = me().name; row.created_by = me().id;
-            const ok = { baum:"Point", strasse:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" }[row.kind];
+            const ok = { baum:"Point", strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" }[row.kind];
             if(!row.geom || row.geom.type !== ok) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
           }
           made.push(row);
@@ -211,7 +216,7 @@
           rows = rows.filter(r => admin() || r.created_by === (me() || {}).id);
           const okT = { baum:"Point", strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" };
           for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } }; }
-          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
+          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz", "breite", "querschnitt"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
           this.row = keep;
         }
         rows.forEach(r => { const old = Object.assign({}, r); Object.assign(r, this.row); if(this.t === "machines"){ stamp(r, old); track(r, old, "update"); } emit(this.t, "UPDATE", r, old); });

@@ -5,7 +5,7 @@
    Farben sind nie Statusfarben, jede Linie trägt ihren Namen als Schrift. Längen und Flächen werden aus der Zeichnung
    berechnet und als "ca." angezeigt. Löschen dürfen der Zeichner und Admins (Regeln in der Datenbank). */
 const DRAW_KINDS = {
-  strasse: { t:"Strasse / Weg", g:"line", color:"#59636e" },
+  strasse: { t:"Strasse / Weg", g:"line", color:"#59636e", rast:true },     // rastet auf die Strassen der Karte ein, wo es eine gibt
   erneuern:{ t:"Strasse erneuern", g:"line", color:"#d93a3a", snap:true },     // rot-weiss gestreift wie ein Absperrband, folgt der echten Strasse
   wasser:  { t:"Wasserleitung", g:"line", color:"#3b82f6", leitung:true },
   abwasser:{ t:"Abwasser", g:"line", color:"#9a6a48", leitung:true },
@@ -21,9 +21,36 @@ const DRAW_KINDS = {
 const DRAW_ORDER = ["erneuern","strasse","wasser","abwasser","gas","strom","kabel","hecke","baum","bereich","rasen","belag"];
 const LEITUNG_HINWEIS = "Gezeichnete Leitungen sind eine Skizze und ersetzen keinen Werkleitungsplan. Vor dem Graben Pläne einholen.";
 const mapDrawing = r => ({ id:r.id, site:r.site_id, kind:r.kind, geom:r.geom, label:r.label || "", seite:r.seite || "beide",
-  richtung:r.richtung || "beide", zustand:r.zustand || "", notiz:r.notiz || "", by:r.author || "", createdBy:r.created_by, at:r.created_at });
+  richtung:r.richtung || "beide", zustand:r.zustand || "", notiz:r.notiz || "", by:r.author || "", createdBy:r.created_by, at:r.created_at,
+  breite:numOrNull(r.breite), querschnitt:cleanQuerschnitt(r.querschnitt) });
 let seiteOk = true;    // false, wenn die Spalte drawings.seite noch fehlt (schema.sql erneut ausführen)
 let attrOk = true;     // false, wenn richtung/zustand/notiz und das Bearbeiten noch fehlen (schema.sql erneut ausführen)
+let breiteOk = true;   // false, wenn breite/querschnitt noch fehlen (schema.sql erneut ausführen)
+const numOrNull = v => v == null || v === "" || !isFinite(Number(v)) ? null : Number(v);
+
+/* Strassen: Breite der Fahrbahn (Meter) und Querschnitt. Der Querschnitt nennt je Seite (links/rechts in Zeichnungsrichtung)
+   die Teile vom Rand der Fahrbahn nach aussen, z. B. rechts: Velostreifen 1.5 m, Grünstreifen 1 m, Trottoir 2 m.
+   Ohne Angabe ist die Fahrbahn 6 m breit. Nur eine Skizze, keine Vermessung. */
+const ROAD_W = 6;
+const hasBreite = kind => kind === "strasse" || kind === "erneuern";
+const QS_TYPES = { trottoir:{ t:"Trottoir", b:2 }, velo:{ t:"Velostreifen", b:1.5 }, gruen:{ t:"Grünstreifen", b:1.5 } };
+const QS_MAX = 6;                       // höchstens 6 Teile je Seite
+function cleanQuerschnitt(q){
+  if(!q || typeof q !== "object") return null;
+  const side = a => (Array.isArray(a) ? a : []).filter(x => x && QS_TYPES[x.t] && isFinite(Number(x.b)) && Number(x.b) >= 0.2 && Number(x.b) <= 15)
+    .slice(0, QS_MAX).map(x => ({ t:x.t, b:Math.round(Number(x.b) * 10) / 10 }));
+  const o = { links:side(q.links), rechts:side(q.rechts) };
+  return o.links.length || o.rechts.length ? o : null;
+}
+const roadWidth = d => d && d.breite >= 1 ? d.breite : ROAD_W;
+const fmtM = v => String(Math.round(v * 10) / 10).replace(".", ",") + " m";
+// Querschnitt als Text, so wie man in Zeichnungsrichtung blickt: von links aussen über die Fahrbahn nach rechts aussen
+function querschnittText(d){
+  const q = d.querschnitt || { links:[], rechts:[] };
+  const parts = q.links.slice().reverse().concat([{ t:"fahrbahn", b:roadWidth(d) }]).concat(q.rechts);
+  const total = parts.reduce((a, x) => a + x.b, 0);
+  return parts.map(x => (x.t === "fahrbahn" ? "Fahrbahn" : QS_TYPES[x.t].t) + " " + fmtM(x.b)).join(" | ") + (parts.length > 1 ? " · gesamt " + fmtM(total) : "");
+}
 const UPDATE_HINWEIS = "Das braucht ein Datenbank-Update: schema.sql im Supabase SQL Editor noch einmal ausführen.";
 // Zustand einer Zeichnung (frei wählbar, später änderbar) und Fahrtrichtung einer gezeichneten Strasse
 const ZUSTAND = { "":"keine Angabe", neu:"neu", bestand:"bestehend", erneuern:"wird erneuert", rueckbau:"Rückbau" };
@@ -85,17 +112,20 @@ async function addDrawings(s, kind, geoms, label, seite, extra){
   const richtung = hasDir(kind) && (extra.richtung === "hin" || extra.richtung === "her") ? extra.richtung : "beide";
   const zustand = ZUSTAND[extra.zustand] && extra.zustand ? extra.zustand : "", notiz = trimText(extra.notiz, 200);
   const more = richtung !== "beide" || zustand || notiz;
+  const br = hasBreite(kind) ? numOrNull(extra.breite) : null, breite = br != null && br >= 1 && br <= 40 ? Math.round(br * 10) / 10 : null;
   if(!geoms.length) return false;
   if(!LIVE){
-    geoms.forEach(g => drawings.push({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, by:"Demo", createdBy:"demo", at:new Date().toISOString() }));
+    geoms.forEach(g => drawings.push({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, breite, querschnitt:null, by:"Demo", createdBy:"demo", at:new Date().toISOString() }));
   }else{
     if(!drawingsOk){ toast("Nicht gespeichert: Datenbank-Update nötig (schema.sql erneut ausführen).", true); return false; }
     if(seite !== "beide" && !seiteOk){ toast("Nur eine Strassenseite braucht ein Datenbank-Update (schema.sql erneut ausführen).", true); return false; }
     if(more && !attrOk){ toast("Zustand, Fahrtrichtung und Notiz: " + UPDATE_HINWEIS, true); return false; }
+    if(breite != null && !breiteOk){ toast("Breite der Strasse: " + UPDATE_HINWEIS, true); return false; }
     const r = await sb.from("drawings").insert(geoms.map(g => {
       const row = { site_id:s.id, kind, geom:g, label };
       if(seite !== "beide") row.seite = seite;
       if(more){ row.richtung = richtung; row.zustand = zustand; row.notiz = notiz; }
+      if(breite != null) row.breite = breite;
       return row; })).select();
     if(r.error){ toast("Zeichnung konnte nicht gespeichert werden: " + r.error.message, true); return false; }
     r.data.forEach(row => upsertDrawing(mapDrawing(row)));
@@ -111,8 +141,14 @@ async function updateDrawingRow(d, patch){
   const s = findSite(d.site);
   if(patch.label != null) patch.label = trimText(patch.label, 60);
   if(patch.notiz != null) patch.notiz = trimText(patch.notiz, 200);
+  if(patch.kind && !hasBreite(patch.kind)){ patch.breite = null; patch.querschnitt = null; }      // Breite und Querschnitt gibt es nur bei Strassen
+  if("querschnitt" in patch) patch.querschnitt = cleanQuerschnitt(patch.querschnitt);
   if(LIVE){
     if(!attrOk){ toast("Bearbeiten: " + UPDATE_HINWEIS, true); return false; }
+    if(!breiteOk){
+      if(patch.breite != null || patch.querschnitt){ toast("Breite und Querschnitt: " + UPDATE_HINWEIS, true); return false; }
+      delete patch.breite; delete patch.querschnitt;
+    }
     const r = await sb.from("drawings").update(patch).eq("id", d.id).select();
     if(r.error){ toast("Ändern fehlgeschlagen: " + r.error.message, true); return false; }
     if(!r.data || !r.data.length){ toast("Ändern nicht erlaubt: nur wer gezeichnet hat oder ein Admin.", true); return false; }
@@ -145,7 +181,44 @@ function modalEditDrawing(d){
     sideWrap.appendChild(field("Betroffen", sideSel));
     body.appendChild(dirWrap); body.appendChild(sideWrap);
   }
-  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; };
+  // Breite der Fahrbahn und Querschnitt (nur Strassen)
+  const qsWrap = el("div");
+  const brIn = input("number", d.breite != null ? String(d.breite) : "", "edBreite"); brIn.min = "1"; brIn.max = "40"; brIn.step = "0.1"; brIn.placeholder = String(ROAD_W);
+  qsWrap.appendChild(field("Breite der Fahrbahn in m (leer = " + ROAD_W + " m)", brIn));
+  const qs = { links:(d.querschnitt ? d.querschnitt.links : []).map(x => Object.assign({}, x)), rechts:(d.querschnitt ? d.querschnitt.rechts : []).map(x => Object.assign({}, x)) };
+  const qsBox = el("div", "qsbox"); qsBox.id = "qsBox";
+  qsWrap.appendChild(el("div", "sub", "Querschnitt"));
+  qsWrap.appendChild(qsBox);
+  const drawQs = ()=>{
+    qsBox.innerHTML = "";
+    const sn = line ? sideNames(d.geom.coordinates) : { links:"links", rechts:"rechts" };
+    const cur = { breite:numOrNull(brIn.value), querschnitt:cleanQuerschnitt(qs) };
+    qsBox.appendChild(querschnittSvg(cur));
+    qsBox.appendChild(el("div", "muted", querschnittText(cur)));
+    [["links", "Links (Seite der " + sn.links + ")"], ["rechts", "Rechts (Seite der " + sn.rechts + ")"]].forEach(([side, title])=>{
+      qsBox.appendChild(el("div", "muted", title + ", vom Rand der Fahrbahn nach aussen:"));
+      qs[side].forEach((x, i)=>{
+        const r = el("div", "qsrow");
+        const t = select(Object.keys(QS_TYPES).map(k => [k, QS_TYPES[k].t]), x.t, "qs-" + side + "-t-" + i);
+        t.onchange = ()=>{ x.t = t.value; drawQs(); };
+        const b = input("number", String(x.b), "qs-" + side + "-b-" + i); b.min = "0.2"; b.max = "15"; b.step = "0.1";
+        b.onchange = ()=>{ x.b = Number(b.value) || QS_TYPES[x.t].b; drawQs(); };
+        const del = el("button", "", "Entfernen"); del.type = "button"; del.id = "qs-" + side + "-del-" + i;
+        del.onclick = ()=>{ qs[side].splice(i, 1); drawQs(); };
+        r.appendChild(t); r.appendChild(b); r.appendChild(el("span", "muted", "m")); r.appendChild(del);
+        qsBox.appendChild(r);
+      });
+      if(qs[side].length < QS_MAX){
+        const add = el("button", "", "+ Teil " + (side === "links" ? "links" : "rechts")); add.type = "button"; add.id = "qs-" + side + "-add";
+        add.onclick = ()=>{ qs[side].push({ t:"trottoir", b:QS_TYPES.trottoir.b }); drawQs(); };
+        qsBox.appendChild(add);
+      }
+    });
+  };
+  brIn.oninput = drawQs;
+  drawQs();
+  body.appendChild(qsWrap);
+  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; qsWrap.hidden = !(line && hasBreite(kindSel.value)); };
   kindSel.onchange = show; show();
   const note = input("text", d.notiz || "", "edNotiz"); note.maxLength = 200; note.placeholder = "z. B. Material, Durchmesser, Tiefe, Termin";
   body.appendChild(field("Notiz", note));
@@ -156,8 +229,15 @@ function modalEditDrawing(d){
   save.onclick = async ()=>{
     save.disabled = true;
     const kind = kindSel.value;
-    const ok = await updateDrawingRow(d, { kind, label:lab.value, zustand:zu.value, notiz:note.value,
-      richtung:dirSel && hasDir(kind) ? dirSel.value : "beide", seite:sideSel && kind === "erneuern" ? sideSel.value : "beide" });
+    const patch = { kind, label:lab.value, zustand:zu.value, notiz:note.value,
+      richtung:dirSel && hasDir(kind) ? dirSel.value : "beide", seite:sideSel && kind === "erneuern" ? sideSel.value : "beide" };
+    if(line && hasBreite(kind)){
+      const br = numOrNull(brIn.value);
+      if(br != null && (br < 1 || br > 40)){ toast("Breite der Fahrbahn: zwischen 1 und 40 m.", true); save.disabled = false; return; }
+      const q = cleanQuerschnitt(qs);
+      if(br != null || q || d.breite != null || d.querschnitt){ patch.breite = br != null ? Math.round(br * 10) / 10 : null; patch.querschnitt = q; }
+    }
+    const ok = await updateDrawingRow(d, patch);
     if(ok) closeModal(); else save.disabled = false;
   };
   row.appendChild(save);
@@ -169,6 +249,32 @@ function modalEditDrawing(d){
   body.appendChild(row);
   if(MODE !== "3d") body.appendChild(el("div", "empty", "Den Verlauf ändern geht im Modus 3D auf der Karte."));
   openModal("Bearbeiten: " + (k.t || d.kind), body);
+}
+// Querschnitt als kleine Zeichnung: Fahrbahn dunkel, Trottoir hell und erhöht, Velostreifen mit Linie, Grünstreifen schraffiert
+// (Farben nie Statusfarben). Texte nur über textContent.
+function querschnittSvg(d){
+  const q = d.querschnitt || { links:[], rechts:[] };
+  const parts = q.links.slice().reverse().concat([{ t:"fahrbahn", b:roadWidth(d) }]).concat(q.rechts);
+  const total = parts.reduce((a, x) => a + x.b, 0), W = 300, H = 74, k = (W - 10) / total;
+  const svg = sv("svg", { viewBox:"0 0 " + W + " " + H, width:"100%", height:H, class:"qssvg", role:"img", "aria-label":"Querschnitt" });
+  const defs = sv("defs"), pat = sv("pattern", { id:"qsHatch", width:6, height:6, patternUnits:"userSpaceOnUse", patternTransform:"rotate(45)" });
+  pat.appendChild(sv("rect", { width:6, height:6, fill:"#3a4630" })); pat.appendChild(sv("rect", { width:2, height:6, fill:"#8aa05a" }));
+  defs.appendChild(pat); svg.appendChild(defs);
+  let x = 5;
+  parts.forEach((p, i)=>{
+    const w = p.b * k, raised = p.t === "trottoir" || p.t === "gruen", y = raised ? 22 : 28;
+    svg.appendChild(sv("rect", { x, y, width:Math.max(1, w), height:H - 28 - y + 20, fill:p.t === "fahrbahn" ? "#3f454c" : p.t === "velo" ? "#4e4a57" : p.t === "trottoir" ? "#bdb7ad" : "url(#qsHatch)" }));
+    if(p.t === "fahrbahn" && d.richtung !== "hin" && d.richtung !== "her" && roadWidth(d) >= 4.5) svg.appendChild(sv("line", { x1:x + w / 2, y1:30, x2:x + w / 2, y2:46, stroke:"#f4f4f2", "stroke-width":1.5, "stroke-dasharray":"3 3" }));
+    if(p.t === "velo") svg.appendChild(sv("line", { x1:x + (i > parts.findIndex(z => z.t === "fahrbahn") ? 1 : w - 1), y1:28, x2:x + (i > parts.findIndex(z => z.t === "fahrbahn") ? 1 : w - 1), y2:46, stroke:"#f4f4f2", "stroke-width":1.5, "stroke-dasharray":"4 2" }));
+    const lab = sv("text", { x:x + w / 2, y:H - 4, "text-anchor":"middle", "font-size":9, fill:"#9aa4af" });
+    lab.textContent = w > 26 ? (p.t === "fahrbahn" ? "Fahrbahn" : QS_TYPES[p.t].t.replace("streifen", "")) : "";
+    svg.appendChild(lab);
+    const num = sv("text", { x:x + w / 2, y:14, "text-anchor":"middle", "font-size":9, fill:"#c9d1d9" });
+    num.textContent = w > 16 ? String(p.b).replace(".", ",") : "";
+    svg.appendChild(num);
+    x += w;
+  });
+  return svg;
 }
 async function deleteDrawing(d){
   const s = findSite(d.site);
@@ -209,6 +315,7 @@ function renderDrawings(box, s){
     t.appendChild(el("div", "", drawingTitle(d)));
     const meas = drawingMeasure(d);
     t.appendChild(el("div", "muted", (meas ? meas + " (aus der Zeichnung) · " : "") + "gezeichnet von " + (d.by || "?")));
+    if(hasBreite(d.kind) && (d.breite != null || d.querschnitt)) t.appendChild(el("div", "muted", "Querschnitt: " + querschnittText(d)));
     if(d.notiz) t.appendChild(el("div", "muted", "Notiz: " + d.notiz));
     r.appendChild(t);
     if(canDeleteDrawing(d)){
@@ -230,8 +337,10 @@ function modalDraw(s){
   body.appendChild(field("Zustand (freiwillig, z. B. neu oder bestehend)", zu));
   const note = input("text", "", "drawNote"); note.maxLength = 200; note.placeholder = "z. B. Material, Durchmesser, Tiefe, Termin";
   body.appendChild(field("Notiz (freiwillig)", note));
-  body.appendChild(el("div", "empty", "Bei Strassen wählst du nach dem Zeichnen die Fahrtrichtung. Alles lässt sich später unter \"Bearbeiten\" ändern."));
-  const groups = [["Auf der echten Strasse (Linie folgt der Strasse)", "snap"], ["Linien", "line"], ["Punkte (mehrere nacheinander möglich)", "point"], ["Flächen", "area"]];
+  const br = input("number", "", "drawBreite"); br.min = "1"; br.max = "40"; br.step = "0.1"; br.placeholder = String(ROAD_W);
+  body.appendChild(field("Breite der Fahrbahn in m (nur Strassen, freiwillig, leer = " + ROAD_W + " m)", br));
+  body.appendChild(el("div", "empty", "Bei Strassen wählst du nach dem Zeichnen die Fahrtrichtung. Querschnitt (Trottoir, Velostreifen, Grünstreifen) und alles andere lässt sich später unter \"Bearbeiten\" ändern."));
+  const groups = [["Auf der echten Strasse (Linie folgt der Strasse)", "snap"], ["Linien (Strasse / Weg rastet auf Strassen der Karte ein)", "line"], ["Punkte (mehrere nacheinander möglich)", "point"], ["Flächen", "area"]];
   groups.forEach(([title, g])=>{
     body.appendChild(el("div", "sub", title));
     const wrap = el("div", "drawkinds");
@@ -240,7 +349,7 @@ function modalDraw(s){
       const sw = el("span", "swatch" + (k === "erneuern" ? " stripes" : "")); sw.style.background = k === "erneuern" ? "" : (DRAW_KINDS[k].color || "transparent");
       if(k === "bereich") sw.style.border = "2px solid var(--muted)";
       b.appendChild(sw); b.appendChild(el("span", "", DRAW_KINDS[k].t));
-      b.onclick = ()=>startDrawing(s, k, lab.value, { zustand:zu.value, notiz:note.value });
+      b.onclick = ()=>startDrawing(s, k, lab.value, { zustand:zu.value, notiz:note.value, breite:br.value });
       wrap.appendChild(b);
     });
     body.appendChild(wrap);

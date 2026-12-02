@@ -145,6 +145,12 @@ alter table public.drawings drop constraint if exists drawings_zustand_check;
 alter table public.drawings add constraint drawings_zustand_check check (zustand in ('', 'neu', 'bestand', 'erneuern', 'rueckbau'));
 alter table public.drawings drop constraint if exists drawings_notiz_check;
 alter table public.drawings add constraint drawings_notiz_check check (length(notiz) <= 200);
+-- Strassen: Breite der Fahrbahn in Metern (leer = 6 m) und Querschnitt (Teile je Seite vom Rand der Fahrbahn nach aussen,
+-- z. B. {"links":[{"t":"trottoir","b":2}],"rechts":[{"t":"velo","b":1.5},{"t":"gruen","b":1}]}). Prüfung weiter unten (querschnitt_ok).
+alter table public.drawings add column if not exists breite numeric(4,1);
+alter table public.drawings add column if not exists querschnitt jsonb;
+alter table public.drawings drop constraint if exists drawings_breite_check;
+alter table public.drawings add constraint drawings_breite_check check (breite is null or (breite >= 1 and breite <= 40));
 
 -- ---------------------------------------------------------------- Hilfsfunktionen
 
@@ -308,6 +314,44 @@ create trigger sites_sparten_trg
 -- Zeichnungen: Art und Geometrie werden geprüft, Name des Zeichners setzt die Datenbank
 alter table public.drawings drop constraint if exists drawings_geom_ok;
 alter table public.drawings add constraint drawings_geom_ok check (public.drawing_ok(kind, geom));
+
+-- Querschnitt einer Strasse: nur die Schlüssel links/rechts, je höchstens 6 Teile {t, b}, t = trottoir, velo oder gruen,
+-- b = Breite 0.2 bis 15 m. Geprüft der Reihe nach (nie ein Fehler, nur wahr oder falsch).
+create or replace function public.querschnitt_ok(q jsonb)
+returns boolean
+language plpgsql immutable
+set search_path = public
+as $$
+declare
+  side text;
+  arr jsonb;
+  e jsonb;
+begin
+  if q is null then return true; end if;
+  if jsonb_typeof(q) <> 'object' then return false; end if;
+  if octet_length(q::text) > 2000 then return false; end if;
+  if (q - 'links' - 'rechts') <> '{}'::jsonb then return false; end if;
+  foreach side in array array['links', 'rechts'] loop
+    arr := q->side;
+    if arr is null then continue; end if;
+    if jsonb_typeof(arr) <> 'array' then return false; end if;
+    if jsonb_array_length(arr) > 6 then return false; end if;
+    for e in select value from jsonb_array_elements(arr) loop
+      if jsonb_typeof(e) <> 'object' then return false; end if;
+      if (e - 't' - 'b') <> '{}'::jsonb then return false; end if;
+      if (e->>'t') is null or (e->>'t') not in ('trottoir', 'velo', 'gruen') then return false; end if;
+      if jsonb_typeof(e->'b') is distinct from 'number' then return false; end if;
+      if (e->>'b')::numeric < 0.2 or (e->>'b')::numeric > 15 then return false; end if;
+    end loop;
+  end loop;
+  return true;
+end;
+$$;
+alter table public.drawings drop constraint if exists drawings_querschnitt_ok;
+alter table public.drawings add constraint drawings_querschnitt_ok check (public.querschnitt_ok(querschnitt));
+-- Breite und Querschnitt gibt es nur bei Strassen
+alter table public.drawings drop constraint if exists drawings_strasse_check;
+alter table public.drawings add constraint drawings_strasse_check check ((breite is null and querschnitt is null) or kind in ('strasse', 'erneuern'));
 
 create or replace function public.drawings_stamp()
 returns trigger
@@ -611,7 +655,7 @@ grant select on public.downtimes to authenticated;
 grant select, insert, delete on public.drawings to authenticated;
 revoke update, truncate on public.drawings from authenticated;
 -- Bearbeiten nur dieser Spalten (Baustelle, Zeichner und Zeit bleiben fest, zusätzlich sichert der Trigger drawings_stamp)
-grant update (kind, geom, label, seite, richtung, zustand, notiz) on public.drawings to authenticated;
+grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt) on public.drawings to authenticated;
 grant execute on function public.is_approved(), public.is_admin() to authenticated;
 
 -- ---------------------------------------------------------------- Echtzeit
