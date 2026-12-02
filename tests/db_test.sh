@@ -404,6 +404,26 @@ out=$(as_user $U3 "update public.drawings set kind='gas' where id='$STR';")
 expect "Strasse: Art wechseln auf Leitung geht nur ohne Breite und Querschnitt" "violates check constraint" "$out"
 out=$(as_user $U3 "update public.drawings set kind='gas', breite=null, querschnitt=null where id='$STR' returning kind;")
 expect_eq "Strasse: mit geleerter Breite wird sie zur Leitung" "gas" "$(echo "$out" | tail -1)"
+# Strassenausstattung: Pfosten = Punkt, Fussgängerstreifen/Randstein/Leitplanke = Linie, Tempo-30-Zone = Fläche
+AREA='{"type":"Polygon","coordinates":[[[8.84,47.23],[8.841,47.23],[8.841,47.231],[8.84,47.23]]]}'
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','pfosten','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}') returning kind;")
+expect_eq "Ausstattung: Pfosten als Punkt" "pfosten" "$(echo "$out" | tail -1)"
+for K in fussgaenger randstein leitplanke; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE') returning kind;")
+  expect_eq "Ausstattung: $K als Linie" "$K" "$(echo "$out" | tail -1)"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','tempo30','$AREA') returning kind;")
+expect_eq "Ausstattung: Tempo-30-Zone als Fläche" "tempo30" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','pfosten','$LINE');")
+expect "Ausstattung: Pfosten als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','leitplanke','$AREA');")
+expect "Ausstattung: Leitplanke als Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','tempo30','$LINE');")
+expect "Ausstattung: Tempo-30-Zone als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','fussgaenger','$LINE',4);")
+expect "Ausstattung: Breite nur an Strassen (nicht am Fussgängerstreifen)" "violates check constraint" "$out"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','leitplanke','$LINE');")
+expect "Ausstattung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
 out=$(as_user $U4 "delete from public.drawings where id='$DRW' returning id;")
 expect_not "Zeichnung: anderer Mitarbeiter kann fremde Zeichnung nicht löschen" "$DRW" "$out"
 out=$(as_user $U3 "delete from public.drawings where id='$DRW' returning id;")

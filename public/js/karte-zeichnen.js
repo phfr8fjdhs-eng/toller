@@ -184,7 +184,7 @@ function updateDrawing(){
     txt = k.t + ": Tippe auf den Anfang und dann auf das Ende des Abschnitts, weitere Tipps verlängern. Die Linie folgt der Strasse. ";
     txt += d.err ? d.err : n >= 2 ? "Länge " + drawingMeasure({ geom:{ type:"LineString", coordinates:drawPts(d) } }) + "." : (d.taps.length ? "Jetzt das Ende antippen." : "");
   } else {
-    txt = k.t + ": " + (k.g === "point" ? "jeder Tipp auf die Karte setzt einen. " : "Punkte der Reihe nach auf die Karte tippen. ")
+    txt = k.t + ": " + (k.g === "point" ? "jeder Tipp auf die Karte setzt einen. " : "Punkte der Reihe nach auf die Karte tippen. ") + (k.hint ? k.hint + " " : "")
       + "Bisher " + what + (n < need ? " (mindestens " + need + ")." : ".");
   }
   $("drawText").textContent = txt;

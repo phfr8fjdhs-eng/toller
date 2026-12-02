@@ -1,5 +1,10 @@
 // Ersatz fuer Supabase und MapLibre, nur fuer Tests
 (function(){
+  // Art -> erlaubte Geometrie, wie public.drawing_ok in supabase/schema.sql
+  const DRAW_G = { baum:"Point", pfosten:"Point",
+    strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString",
+    fussgaenger:"LineString", randstein:"LineString", leitplanke:"LineString",
+    bereich:"Polygon", rasen:"Polygon", belag:"Polygon", tempo30:"Polygon" };
   // ---- Audio: die Seite darf nie einen Ton erzeugen (es gibt keinen Alarmton)
   window.__audio = 0;
   window.AudioContext = window.webkitAudioContext = function(){ window.__audio++; };
@@ -53,6 +58,7 @@
         sources:{ openmaptiles:{ type:"vector" } } }; };
       const paints = window.__paints = [];
       this.addLayer = function(l){ layers[l.id] = l; }; this.getLayer = function(id){ return layers[id]; };
+      this.setLayerZoomRange = function(id, mn, mx){ if(layers[id]){ layers[id].minzoom = mn; layers[id].maxzoom = mx; } };
       this.setPaintProperty = function(id, k, v){ if(layers[id]) layers[id].paint[k] = v; else paints.push([id, k, v]); };
       // Strassennetz der Kartendaten (fuer "Strasse erneuern"), im Test gesetzt
       this.querySourceFeatures = function(src, o){ return o && o.sourceLayer === "transportation" ? (window.__mapRoads || []) : []; };
@@ -200,7 +206,7 @@
           if(this.t === "machines") stamp(row, null);
           if(this.t === "drawings"){                                          // wie der Trigger drawings_stamp und die Pruefung
             row.author = me().name; row.created_by = me().id;
-            const ok = { baum:"Point", strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" }[row.kind];
+            const ok = DRAW_G[row.kind];
             if(!row.geom || row.geom.type !== ok) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
           }
           made.push(row);
@@ -214,7 +220,7 @@
         if(this.t === "drawings"){                                          // wie die Regel drawings_update: Zeichner oder Admin, Geometrie muss passen
           if(db.noAttrCol) return { data:null, error:{ message:"permission denied for table drawings" } };
           rows = rows.filter(r => admin() || r.created_by === (me() || {}).id);
-          const okT = { baum:"Point", strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" };
+          const okT = DRAW_G;
           for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } }; }
           const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz", "breite", "querschnitt"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
           this.row = keep;

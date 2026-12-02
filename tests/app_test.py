@@ -1456,6 +1456,58 @@ with sync_playwright() as p:
     check("Spuren: Schalter in 'Ebenen' blendet Spuren und Pfeile aus", z.evaluate("__mapLayers['osm-spur-pfeil'].layout.visibility") == "none" and z.evaluate("__mapLayers['osm-spur-bus'].layout.visibility") == "none")
     z.click("#info-spuren"); z.click("#modal .cardhead button")
 
+    # ---- Strassenausstattung in 3D: Modelle aus OpenStreetMap, neue Zeichen-Arten
+    print("=== AUSSTATTUNG ===")
+    z.evaluate("window.__mapZoom = 16; osm3dRefresh()")
+    check("Ausstattung: weiter weg als Zoom 16.5 keine 3D-Modelle aus OpenStreetMap", z.evaluate("__mapData['osm-3d'].features.length") == 0)
+    z.evaluate("window.__mapZoom = 17; osm3dRefresh()")
+    om = z.evaluate("__mapData['osm-3d'].features.map(f => f.properties)")
+    check("Ausstattung: nah Modelle fuer eingeschaltete Zeichen (Ampel, Haltestelle), ausgeschaltete fehlen (Schacht, Baum)", sorted(set(x["k"] for x in om)) == ["ampel", "bus"], str(sorted(set(x["k"] for x in om))))
+    z.evaluate("setInfo('schacht', true); setInfo('baum', true)")
+    om = z.evaluate("__mapData['osm-3d'].features.map(f => f.properties)")
+    check("Ausstattung: Schalter in 'Ebenen' zeigt auch Schacht und Baum als Modell", sorted(set(x["k"] for x in om)) == ["ampel", "baum", "bus", "schacht"], str(sorted(set(x["k"] for x in om))))
+    check("Ausstattung: Ampel 3.4 m hoch, Baum mit Stamm und Krone, Schachtdeckel flach", max(x["top"] for x in om if x["k"] == "ampel") == 3.4
+          and len([x for x in om if x["k"] == "baum"]) == 3 and max(x["top"] for x in om if x["k"] == "schacht") < 0.1)
+    check("Ausstattung: Modelle in neutralen Farben, nie Statusfarben", not (set(x["color"] for x in om) & statusc))
+    ly = z.evaluate("__mapLayers")
+    check("Ausstattung: Ebene osm-3d ab Zoom 17 als 3D, Zeichen mit Modell nur bis Zoom 17, Haltestelle behaelt Bild",
+          ly["osm-3d"]["type"] == "fill-extrusion" and ly["osm-3d"]["minzoom"] == 17 and ly["osm-ampel"]["maxzoom"] == 17 and ly["osm-baum"]["maxzoom"] == 17 and "maxzoom" not in ly["osm-bus"], str([ly["osm-ampel"].get("maxzoom"), ly["osm-bus"].get("maxzoom")]))
+    z.evaluate("setInfo('schacht', false); setInfo('baum', false); window.__mapZoom = 0")
+    def draw_kind(kind, clicks):
+        z.click("#drawBtn"); z.click("#dk-" + kind); z.wait_for_timeout(30)
+        for la, ln in clicks: z.evaluate("([a, b]) => __mapClick(a, b)", [la, ln])
+        txt = z.inner_text("#drawText")
+        z.click("#drawDone"); z.wait_for_timeout(100)
+        return z.evaluate("k => drawings.filter(d => d.kind === k).slice(-1)[0]", kind), txt
+    lp, _ = draw_kind("leitplanke", [(47.2250, 8.8200), (47.2250, 8.8203)])
+    fg, fgtxt = draw_kind("fussgaenger", [(47.2252, 8.8210), (47.22529, 8.8210)])
+    rs, _ = draw_kind("randstein", [(47.2254, 8.8200), (47.2254, 8.8205)])
+    pf, _ = draw_kind("pfosten", [(47.2256, 8.8201)])
+    t30, _ = draw_kind("tempo30", [(47.2257, 8.8200), (47.2257, 8.8210), (47.2262, 8.8205)])
+    check("Ausstattung: Leitplanke, Fussgaengerstreifen, Randstein, Pfosten und Tempo-30-Zone gespeichert", all([lp, fg, rs, pf, t30])
+          and lp["geom"]["type"] == "LineString" and pf["geom"]["type"] == "Point" and t30["geom"]["type"] == "Polygon")
+    check("Ausstattung: Hinweis beim Fussgaengerstreifen (quer ueber die Fahrbahn)", "Quer über die Fahrbahn" in fgtxt, fgtxt)
+    d3 = z.evaluate("__mapData['draw-3d'].features")
+    by = lambda d: [f["properties"] for f in d3 if f["properties"]["id"] == d["id"]]
+    L = 0.0003 * 111320 * math.cos(math.radians(47.225))
+    check("Ausstattung 3D: Leitplanke mit Holm (0.45-0.75 m) und Pfosten alle 2 m", any(x["base"] == 0.45 and x["top"] == 0.75 for x in by(lp)) and len([x for x in by(lp) if x["base"] == 0]) == int(L // 2) + 1, str(len(by(lp))))
+    fgp = by(fg)
+    check("Ausstattung 3D: Fussgaengerstreifen als weisse Streifen alle 1 m, flach auf der Fahrbahn", len(fgp) == 10 and all(x["color"] == "#f4f4f2" and x["top"] <= 0.06 for x in fgp), str(len(fgp)))
+    check("Ausstattung 3D: Randstein 15 cm, Pfosten 1 m mit Band, Tafel der Tempo-30-Zone", max(x["top"] for x in by(rs)) == 0.15 and len(by(pf)) == 3 and max(x["top"] for x in by(pf)) == 1.0 and max(x["top"] for x in by(t30)) == 2.75)
+    check("Ausstattung 3D: alle Teile mit Zeichnung und Baustelle (antippen), neutrale Farben", all(f["properties"]["drw"] and f["properties"]["site"] == "s3" for f in d3) and not (set(f["properties"]["color"] for f in d3) & statusc))
+    ly = z.evaluate("__mapLayers")
+    check("Ausstattung: Ebenen dr-3d ab Zoom 16, Zebra bis 16, Linien fuer Randstein/Leitplanke, Bild fuer Pfosten, Zone als Flaeche",
+          ly["dr-3d"]["type"] == "fill-extrusion" and ly["dr-3d"]["minzoom"] == 16 and ly["dr-zebra"]["maxzoom"] == 16 and ly["dr-zebra-w"]["paint"]["line-color"] == "#f4f4f2"
+          and "leitplanke" in json.dumps(ly["dr-line"]["filter"]) and "randstein" in json.dumps(ly["dr-line"]["filter"]) and "pfosten" in json.dumps(ly["dr-point"]["filter"])
+          and "dk-pfosten" in z.evaluate("Object.keys(__mapImages)") and "tempo30" in json.dumps(ly["dr-zone"]["filter"]) and "dr-3d" in z.evaluate("SITE_LAYERS"))
+    check("Ausstattung: Zeichenfarben sind keine Statusfarben", not (set(z.evaluate("Object.values(DRAW_KINDS).map(k => k.color).filter(Boolean)")) & statusc))
+    z.evaluate("([id]) => __mapClickFeature({ id, drw:true, site:'s3' })", [lp["id"]]); z.wait_for_timeout(100)
+    check("Ausstattung: 3D-Leitplanke antippen oeffnet 'Bearbeiten'", z.locator("#modal").count() == 1 and "Bearbeiten: Leitplanke" in z.inner_text("#modal"))
+    z.click("#modal .cardhead button")
+    n3 = len(d3)
+    z.evaluate("([id]) => deleteDrawing(drawings.find(d => d.id === id))", [pf["id"]]); z.wait_for_timeout(100)
+    check("Ausstattung 3D: geloeschter Pfosten verschwindet aus dem 3D-Bild", len(z.evaluate("__mapData['draw-3d'].features")) == n3 - 3)
+
     z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: im Modus Leicht steht die Liste mit Hinweis, ohne Karte", "Abwasser · DN 300" in z.inner_text("#detail") and "Zeichnen geht im Modus 3D" in z.inner_text("#detail") and z.locator("#drawBtn").count() == 0)
     z.click("#modeBtn"); z.wait_for_timeout(600)

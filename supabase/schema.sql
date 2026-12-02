@@ -176,7 +176,7 @@ as $$
   end;
 $$;
 
--- Passt die Geometrie zur Art? Baum = Punkt, Linien = 2 bis 500 Punkte, Flächen = ein geschlossener Ring mit 3 bis 500 Ecken
+-- Passt die Geometrie zur Art? Baum und Pfosten = Punkt, Linien = 2 bis 500 Punkte, Flächen = ein geschlossener Ring mit 3 bis 500 Ecken
 create or replace function public.drawing_ok(k text, g jsonb)
 returns boolean
 language plpgsql immutable
@@ -194,9 +194,10 @@ begin
   t := g->>'type';
   c := g->'coordinates';
   if c is null or jsonb_typeof(c) <> 'array' then return false; end if;
-  if k = 'baum' then
+  if k in ('baum', 'pfosten') then
     return t = 'Point' and public.drawing_pos_ok(c);
-  elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke') then
+  elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke',
+              'fussgaenger', 'randstein', 'leitplanke') then
     if t is distinct from 'LineString' then return false; end if;
     n := jsonb_array_length(c);
     if n < 2 or n > 500 then return false; end if;
@@ -204,7 +205,7 @@ begin
       if not public.drawing_pos_ok(p) then return false; end if;
     end loop;
     return true;
-  elsif k in ('bereich', 'rasen', 'belag') then
+  elsif k in ('bereich', 'rasen', 'belag', 'tempo30') then
     if t is distinct from 'Polygon' or jsonb_array_length(c) <> 1 then return false; end if;
     ring := c->0;
     if jsonb_typeof(ring) <> 'array' then return false; end if;

@@ -12,7 +12,7 @@ async function loadMapLibre(){
 const MAP_STYLE = "https://tiles.openfreemap.org/styles/positron";
 const DEM_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 const SITE_R = 35;                     // Radius der Baustellenfläche in Metern, solange keine Strecke gezeichnet ist
-const SITE_LAYERS = ["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text", "dr-tree", "dr-leitung", "dr-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-ern-full", "dr-ern-half", "dr-belag", "dr-rasen", "site-fill", "site-line", "site-dot", "site-label", "site-label-edge"];
+const SITE_LAYERS = ["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text", "dr-tree", "dr-leitung", "dr-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-3d", "dr-point", "dr-zebra", "dr-zone", "dr-ern-full", "dr-ern-half", "dr-belag", "dr-rasen", "site-fill", "site-line", "site-dot", "site-label", "site-label-edge"];
 const MACH_KINDS = ["bagger","mini","dumper","lkw","walze","fertiger","lader","tele","platte","maeher","allg"];
 let blinkTimer = null, blinkOn = true;
 
@@ -389,6 +389,112 @@ function roadBandGeo(){
   return { type:"FeatureCollection", features:out };
 }
 
+/* ===== Kleine 3D-Modelle auf der Karte aus Blöcken in Metern (Strassenausstattung, Zeichnungen) =====
+   Teil: { b:[quer von, bis, längs von, bis], z:[unten, oben], c:Farbe } oder rund { r:Radius, z, c } (Achteck).
+   rot = Drehung in Grad (0 = längs nach Norden, im Uhrzeigersinn). Farben neutral, nie Statusfarben. */
+function blockRing(c, u0, u1, v0, v1, rot){
+  const a = (rot || 0) * Math.PI / 180, kx = 111320 * Math.cos(c[1] * Math.PI / 180), ky = 110574;
+  const fx = Math.sin(a), fy = Math.cos(a), rx = Math.cos(a), ry = -Math.sin(a);
+  const pt = (u, v) => [Math.round((c[0] + (u * rx + v * fx) / kx) * 1e8) / 1e8, Math.round((c[1] + (u * ry + v * fy) / ky) * 1e8) / 1e8];
+  return [pt(u0, v0), pt(u1, v0), pt(u1, v1), pt(u0, v1), pt(u0, v0)];
+}
+function roundRing(c, r){
+  const kx = 111320 * Math.cos(c[1] * Math.PI / 180), ky = 110574, out = [];
+  for(let i = 0; i <= 8; i++){ const a = (i % 8) / 8 * 2 * Math.PI; out.push([c[0] + r * Math.cos(a) / kx, c[1] + r * Math.sin(a) / ky]); }
+  return out;
+}
+function partsAt(c, parts, rot, props, out){
+  parts.forEach(p => out.push({ type:"Feature", geometry:{ type:"Polygon", coordinates:[p.r ? roundRing(c, p.r) : blockRing(c, p.b[0], p.b[1], p.b[2], p.b[3], rot)] },
+    properties:Object.assign({ base:p.z[0], top:p.z[1], color:p.c }, props) }));
+}
+// Baum: Stamm und Krone aus zwei Achtecken (Höhe h und Kronendurchmesser k in Metern)
+function treeParts(h, k){
+  h = h > 0 ? h : 8; k = k > 0 ? k : 5;
+  const t = Math.min(h * 0.4, Math.max(1, h * 0.3)), mid = t + (h - t) * 0.62;
+  return [{ r:Math.max(0.1, Math.min(0.5, k * 0.05)), z:[0, mid], c:"#6b4f36" }, { r:k / 2, z:[t, mid], c:"#5f7a3e" }, { r:k / 2 * 0.62, z:[mid, h], c:"#6f8c4a" }];
+}
+const SIGN3 = [{ b:[-0.04, 0.04, -0.04, 0.04], z:[0, 2.1], c:"#7d8792" }, { b:[-0.35, 0.35, -0.03, 0.03], z:[2.0, 2.7], c:"#f2f4f6" }];
+// Strassenausstattung aus OpenStreetMap (ab Zoom 17): Lampe 8 m, Ampel (ohne farbige Lichter), Signal, Hydrant, Schachtdeckel,
+// Haltestelle mit Dach, Baum. Hydrant bewusst grau, nicht rot (Rot ist "defekt").
+const OSM3D = {
+  lampe:[{ b:[-0.08, 0.08, -0.08, 0.08], z:[0, 8], c:"#5b6470" }, { b:[-0.05, 0.05, 0, 1.6], z:[7.75, 7.9], c:"#5b6470" }, { b:[-0.22, 0.22, 1.2, 1.9], z:[7.55, 7.8], c:"#e8e2c8" }],
+  ampel:[{ b:[-0.07, 0.07, -0.07, 0.07], z:[0, 3.4], c:"#4b525a" }, { b:[-0.18, 0.18, -0.13, 0.13], z:[2.2, 3.3], c:"#23272c" }],
+  stop:SIGN3, vortritt:SIGN3,
+  hydrant:[{ r:0.16, z:[0, 0.75], c:"#8b95a1" }, { r:0.1, z:[0.75, 0.92], c:"#5b6470" }],
+  schacht:[{ r:0.35, z:[0, 0.03], c:"#3a3f45" }],
+  bus:[{ b:[-1.6, 1.6, -0.8, 0.8], z:[2.3, 2.45], c:"#9aa5b1" }, { b:[-1.6, 1.6, 0.7, 0.8], z:[0, 2.3], c:"#b9cbd8" },
+       { b:[-1.6, -1.5, -0.8, -0.7], z:[0, 2.3], c:"#5b6470" }, { b:[1.5, 1.6, -0.8, -0.7], z:[0, 2.3], c:"#5b6470" },
+       { b:[1.85, 1.92, -0.04, 0.04], z:[0, 2.6], c:"#7d8792" }, { b:[1.68, 2.1, -0.03, 0.03], z:[2.2, 2.6], c:"#f2f4f6" }],
+  baum:treeParts(8, 5)
+};
+let osm3dCount = 0;
+// Nur die Ausstattung im Ausschnitt (mit Rand), nur ab Zoom 16.5 und nur, was unter "Ebenen" an ist: bleibt klein
+function osm3dGeo(){
+  const out = [];
+  osm3dCount = 0;
+  if(!lmap || !mapReady || lmap.getZoom() < 16.5) return { type:"FeatureCollection", features:out };
+  const b = lmap.getBounds(), w = b.getWest(), e = b.getEast(), n = b.getNorth(), so = b.getSouth(), mx = (e - w) * 0.25, my = (n - so) * 0.25;
+  for(const f of osmFeat){
+    const k = f.properties.k, parts = OSM3D[k];
+    if(!parts || !infoOn[OSM_INFO[k]]) continue;
+    const c = f.geometry.coordinates;
+    if(c[0] < w - mx || c[0] > e + mx || c[1] < so - my || c[1] > n + my) continue;
+    partsAt(c, parts, 0, { k }, out);
+    osm3dCount++;
+    if(out.length > 6000) break;
+  }
+  return { type:"FeatureCollection", features:out };
+}
+function osm3dRefresh(){ const src = lmap && mapReady && lmap.getSource("osm-3d"); if(src) src.setData(osm3dGeo()); }
+
+/* Gezeichnete Strassenausstattung als 3D-Modell (ab Zoom 16): Leitplanke mit Pfosten alle 2 m, Randstein, Pfosten,
+   Fussgängerstreifen als weisse Streifen auf der Fahrbahn, Tafel am Anfang einer Tempo-30-Zone. */
+const DRAW3D = {
+  leitplanke:(d, T, push)=>{
+    push(stripRing(T, -0.05, 0.05), 0.45, 0.75, "#b9c2cc");
+    const L = pathLen(T.P);
+    for(let m = 0; m <= L && m < 500; m += 2){ const at = alongXY(T.P, Math.max(0.01, Math.min(m, L - 0.01))); if(at) push(blockRing(T.back(at.p), -0.06, 0.06, -0.06, 0.06, at.rot), 0, 0.75, "#7d8792"); }
+  },
+  randstein:(d, T, push) => push(stripRing(T, -0.075, 0.075), 0, 0.15, "#d8d4cc"),
+  fussgaenger:(d, T, push)=>{
+    const L = pathLen(T.P);
+    for(let s0 = 0.25; s0 < L && s0 < 60; s0 += 1){ const part = subXY(T.P, s0, Math.min(L, s0 + 0.5)); if(part.length >= 2) push(stripRing(T, -2, 2, part), 0, 0.06, "#f4f4f2"); }
+  },
+  pfosten:(d, c, push)=>{ [[0, 0.72, "#f2f4f6"], [0.72, 0.9, "#26303b"], [0.9, 1.0, "#f2f4f6"]].forEach(([b, t, col]) => push(blockRing(c, -0.06, 0.06, -0.06, 0.06, 0), b, t, col)); },
+  tempo30:(d, ring, push)=>{ const c = ring[0]; push(blockRing(c, -0.04, 0.04, -0.04, 0.04, 0), 0, 2.2, "#7d8792"); push(blockRing(c, -0.35, 0.35, -0.03, 0.03, 0), 2.0, 2.75, "#f2f4f6"); }
+};
+// Neu rechnen nur, wenn sich eine dieser Zeichnungen geändert hat (render läuft oft)
+let draw3dLast = "";
+function draw3dKey(){
+  return drawings.filter(d => DRAW3D[d.kind] && d.geom).map(d=>{
+    const site = findSite(d.site), c = JSON.stringify(d.geom.coordinates || "");
+    return [d.id, d.kind, c.length, c.slice(0, 60), c.slice(-60), JSON.stringify([d.hoehe, d.krone, d.breite, d.tiefe, d.durchmesser]), !!(site && !showSite(site)), drawState && drawState.edit === d.id].join("~");
+  }).join("|");
+}
+function draw3dGeo(){
+  const out = [];
+  drawings.forEach(d=>{
+    const f = DRAW3D[d.kind], g = d.geom;
+    if(!f || !g || (drawState && drawState.edit === d.id) || out.length > 20000) return;
+    const site = findSite(d.site), dim = !!(site && !showSite(site));
+    const push = (ring, base, top, color) => out.push({ type:"Feature", geometry:{ type:"Polygon", coordinates:[ring] },
+      properties:{ id:d.id, drw:true, site:d.site, kind:d.kind, base, top, color:dim ? BAND_DIM : color } });
+    if(g.type === "Point") f(d, g.coordinates, push);
+    else if(g.type === "LineString" && g.coordinates.length >= 2) f(d, toXY(g.coordinates), push);
+    else if(g.type === "Polygon" && g.coordinates[0] && g.coordinates[0].length >= 4) f(d, g.coordinates[0], push);
+  });
+  return { type:"FeatureCollection", features:out };
+}
+// Bild für gezeichnete Punkte (ausser Baum): helles Zeichen auf dunklem Kreis, nie Statusfarben
+function pointIconUrl(kind){
+  const svg = sv("svg", { xmlns:SVGNS, width:40, height:40, viewBox:"0 0 40 40" });
+  svg.appendChild(sv("circle", { cx:20, cy:20, r:16, fill:"#26303b", stroke:"#ffffff", "stroke-width":2.5 }));
+  if(kind === "pfosten"){ svg.appendChild(sv("rect", { x:17, y:8, width:6, height:24, fill:"#f2f4f6" })); svg.appendChild(sv("rect", { x:17, y:12, width:6, height:4, fill:"#26303b" })); }
+  else svg.appendChild(sv("circle", { cx:20, cy:20, r:6, fill:"#f2f4f6" }));
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+const POINT_ICONS = ["pfosten"];
+
 /* Fahrspuren aus OpenStreetMap (lanes, turn:lanes, Busspur, Velostreifen). Sie stehen nicht in den Kartenkacheln und werden
    wie die Zeichen über Overpass geholt (nur, wenn die Ebene an ist). Jede Spur ist hier 3 m breit (Annahme), Rechtsverkehr:
    Spuren in Richtung der Linie liegen rechts der Mitte. Abbiegepfeile pro Spur ab Zoom 17, etwa 25 m vor dem Ende des
@@ -550,9 +656,11 @@ const INFOS = [
   { id:"haeuser",  g:"Karte", t:"3D-Häuser", d:"", on:true, layers:["bauten"] },
   { id:"relief",   g:"Karte", t:"Relief", d:"Schattierung des Geländes", on:true, layers:["relief"] },
   { id:"zeichnungen", g:"Baustellen", t:"Zeichnungen", d:"Strassen, Leitungen, Bäume, Flächen der Baustellen", on:true,
-    layers:["dr-belag", "dr-rasen", "dr-area-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
+    layers:["dr-belag", "dr-rasen", "dr-zone", "dr-area-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-3d", "dr-zebra", "dr-zebra-w", "dr-point", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
   { id:"maschinen", g:"Baustellen", t:"Maschinen", d:"Bilder, 3D-Modelle und Namen", on:true, layers:["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text"] }
 ];
+const OSM_INFO = {};                       // Art aus OpenStreetMap -> Schalter in "Ebenen"
+INFOS.forEach(i => (i.ks || []).forEach(k => { OSM_INFO[k] = i.id; }));
 let infoOn = (()=>{ let s = {}; try{ s = JSON.parse(localStorage.getItem("karteInfos") || "{}") || {}; }catch(e){}
   const o = {}; INFOS.forEach(i => { o[i.id] = typeof s[i.id] === "boolean" ? s[i.id] : i.on; }); return o; })();
 function applyInfos(){
@@ -560,6 +668,7 @@ function applyInfos(){
   INFOS.forEach(i=>{
     (i.layers || ["osm-" + i.id]).forEach(id=>{ if(lmap.getLayer(id)) lmap.setLayoutProperty(id, "visibility", infoOn[i.id] ? "visible" : "none"); });
   });
+  osm3dRefresh();
   osmLoad();
 }
 function setInfo(id, on){
@@ -620,6 +729,7 @@ function osmAdd(json){
   });
   const src = lmap && lmap.getSource("osm"); if(src) src.setData({ type:"FeatureCollection", features:osmFeat });
   const ls = lanes && lmap && lmap.getSource("osm-spuren"); if(ls) ls.setData({ type:"FeatureCollection", features:laneFeat });
+  osm3dRefresh();
 }
 function osmLoad(){
   clearTimeout(osmTimer);
@@ -670,9 +780,15 @@ function osmIconUrl(k){
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 }
 const OSM_ICONS = ["zebra", "ampel", "stop", "vortritt", "kreisel", "tempo", "bus", "parken", "schacht", "hydrant", "lampe"];
+// Zeichen, die ab Zoom 17 als 3D-Modell stehen: in der geneigten Ansicht dort ohne Bild (Haltestelle behält Bild und Namen)
+const osmModeled = i => !!i.ks && i.id !== "bus" && i.ks.every(k => OSM3D[k]);
+function osmIconRange(){
+  if(!lmap || !mapReady || !lmap.setLayerZoomRange) return;
+  INFOS.filter(osmModeled).forEach(i => { if(lmap.getLayer("osm-" + i.id)) lmap.setLayerZoomRange("osm-" + i.id, Math.min(i.z, 16), is3D ? 17 : 24); });
+}
 function osmLayers(font){
   return INFOS.filter(i => i.ks).map(i=>{
-    const l = { id:"osm-" + i.id, type:"symbol", source:"osm", minzoom:i.z, filter:["match", ["get", "k"], i.ks, true, false],
+    const l = { id:"osm-" + i.id, type:"symbol", source:"osm", minzoom:osmModeled(i) ? Math.min(i.z, 16) : i.z, filter:["match", ["get", "k"], i.ks, true, false],
       layout:{ "icon-image":i.id === "baum" ? "baum" : ["concat", "osm-", ["get", "k"]], "icon-allow-overlap":true, "icon-ignore-placement":true,
                "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.6, 19, i.id === "baum" ? 0.8 : 1.2], "visibility":infoOn[i.id] ? "visible" : "none" },
       paint:{} };
@@ -800,6 +916,9 @@ function addMapLayers(){
   add({ id:"parzellen", type:"raster", source:"parzellen", minzoom:15, layout:{ visibility:infoOn.parzellen ? "visible" : "none" }, paint:{ "raster-opacity":0.7 } });
   lmap.addSource("osm", { type:"geojson", data:{ type:"FeatureCollection", features:osmFeat } });
   osmLayers(font).forEach(add);
+  lmap.addSource("osm-3d", { type:"geojson", data:{ type:"FeatureCollection", features:[] } });
+  add({ id:"osm-3d", type:"fill-extrusion", source:"osm-3d", minzoom:17,
+    paint:{ "fill-extrusion-color":["get", "color"], "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
   LANE_KEYS.forEach(k => addMapImage("spur-" + k, laneIconUrl(k), 64));
   lmap.addSource("osm-spuren", { type:"geojson", data:{ type:"FeatureCollection", features:laneFeat } });
   laneLayers(font).forEach(add);
@@ -855,7 +974,15 @@ function addMapLayers(){
              "icon-rotation-alignment":"map", "icon-pitch-alignment":"map", "icon-allow-overlap":true, "icon-ignore-placement":true,
              "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.6, 19, 1.1], "icon-rotate":["case", ["==", ["get", "dir"], -1], 180, 0] },
     paint:{ "icon-opacity":dop(1) } });
-  add({ id:"dr-line", type:"line", source:"drawings", filter:["==", ["get", "kind"], "hecke"],
+  add({ id:"dr-zone", type:"fill", source:"drawings", filter:["==", ["get", "kind"], "tempo30"],
+    paint:{ "fill-color":["get", "color"], "fill-opacity":dop(0.14) } });
+  // Fussgängerstreifen: weisse Streifen auf dunklem Grund, etwa 4 m breit (bis Zoom 16, danach als 3D-Streifen auf der Fahrbahn)
+  const zebW = ["interpolate", ["exponential", 2], ["zoom"], 14, 1.2, 20, 78];
+  add({ id:"dr-zebra", type:"line", source:"drawings", maxzoom:16, filter:["==", ["get", "kind"], "fussgaenger"],
+    paint:{ "line-color":"#26303b", "line-width":zebW, "line-opacity":dop(0.9) } });
+  add({ id:"dr-zebra-w", type:"line", source:"drawings", maxzoom:16, filter:["==", ["get", "kind"], "fussgaenger"],
+    paint:{ "line-color":"#f4f4f2", "line-width":zebW, "line-dasharray":[0.125, 0.125], "line-opacity":dop(1) } });
+  add({ id:"dr-line", type:"line", source:"drawings", filter:["match", ["get", "kind"], ["hecke", "randstein", "leitplanke"], true, false],
     layout:{ "line-cap":"round", "line-join":"round" },
     paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":["interpolate", ["linear"], ["zoom"], 14, 2, 19, 7] } });
   add({ id:"dr-leitung", type:"line", source:"drawings",
@@ -872,6 +999,15 @@ function addMapLayers(){
     paint:{ "fill-extrusion-color":["get", "color"], "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
   add({ id:"dr-band-gruen", type:"fill-extrusion", source:"road-band", minzoom:16, filter:["==", ["get", "t"], "gruen"],
     paint:{ "fill-extrusion-pattern":"hatch-rasen", "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
+  // Gezeichnete Ausstattung als 3D-Modell (Leitplanke, Randstein, Pfosten, Fussgängerstreifen, Tafel der Tempo-30-Zone)
+  draw3dLast = draw3dKey();
+  lmap.addSource("draw-3d", { type:"geojson", data:draw3dGeo() });
+  add({ id:"dr-3d", type:"fill-extrusion", source:"draw-3d", minzoom:16,
+    paint:{ "fill-extrusion-color":["get", "color"], "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
+  POINT_ICONS.forEach(k => addMapImage("dk-" + k, pointIconUrl(k), 40));
+  add({ id:"dr-point", type:"symbol", source:"drawings", minzoom:15, filter:["match", ["get", "kind"], POINT_ICONS, true, false],
+    layout:{ "icon-image":["concat", "dk-", ["get", "kind"]], "icon-allow-overlap":true, "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.5, 19, 1] },
+    paint:{ "icon-opacity":dop(1) } });
   // Bäume, Beschriftung der Zeichnungen, Maschinen
   add({ id:"dr-tree", type:"symbol", source:"drawings", filter:["==", ["get", "kind"], "baum"], minzoom:14,
     layout:{ "icon-image":"baum", "icon-allow-overlap":true, "icon-size":["interpolate", ["linear"], ["zoom"], 14, 0.5, 18, 1.4] },
@@ -983,7 +1119,7 @@ async function initRealMap(cam){
       applyInfos();
       lmap.on("idle", settleTerrain);
       lmap.on("moveend", settleSoon);
-      lmap.on("moveend", ()=>{ clearTimeout(osmTimer); osmTimer = setTimeout(osmLoad, 600); infosRefresh(); });
+      lmap.on("moveend", ()=>{ clearTimeout(osmTimer); osmTimer = setTimeout(osmLoad, 600); infosRefresh(); osm3dRefresh(); });
       lmap.on("sourcedata", e=>{ if(e && e.sourceId === "dem" && e.tile) settleSoon(); });   // Höhendaten neu da
       lmap.on("movestart", e=>{ if(e && e.originalEvent) flySeq++; });                       // Finger oder Maus: keine Nachfahrt
       if(!cam) showOverview(0);
@@ -1031,6 +1167,7 @@ function set3D(on, keepView){
   if(b) b.classList.toggle("active", on);
   if(!lmap || !mapReady) return;
   lmap.setTerrain(on ? { source:"dem", exaggeration:1.4 } : null);
+  osmIconRange();
   if(!keepView) lmap.easeTo({ pitch:on ? 55 : 0, bearing:on ? -15 : 0, duration:800 });   // nach "Kartenart" bleibt der Blickwinkel
 }
 /* Gelände (MapLibre 4.7.1): Nach Kamerafahrten aus dem Code (Baustelle, Maschine, Übersicht) bleibt die Höhe der Kartenmitte
@@ -1101,6 +1238,7 @@ function syncMapSites(){
   }
   const dr = lmap.getSource("drawings"); if(dr) dr.setData(drawingGeo());
   const rb = lmap.getSource("road-band"), rk = roadBandKey(); if(rb && rk !== roadBandLast){ roadBandLast = rk; rb.setData(roadBandGeo()); }
+  const d3 = lmap.getSource("draw-3d"), dk = draw3dKey(); if(d3 && dk !== draw3dLast){ draw3dLast = dk; d3.setData(draw3dGeo()); }
 }
 
 $("btn3d").onclick = ()=>set3D(!is3D);

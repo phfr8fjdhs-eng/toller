@@ -13,12 +13,18 @@ const DRAW_KINDS = {
   strom:   { t:"Stromleitung", g:"line", color:"#ec4899", leitung:true },
   kabel:   { t:"Kabel / Telekom", g:"line", color:"#22d3ee", leitung:true },
   hecke:   { t:"Hecke", g:"line", color:"#7d8f45" },
+  // Strassenausstattung: Fussgängerstreifen quer über die Fahrbahn zeichnen (weiss, nie gelb: Gelb ist die Statusfarbe "wartet")
+  fussgaenger:{ t:"Fussgängerstreifen", g:"line", color:"#f4f4f2", hint:"Quer über die Fahrbahn zeichnen, von einem Rand zum anderen." },
+  randstein:{ t:"Randstein", g:"line", color:"#d8d4cc" },
+  leitplanke:{ t:"Leitplanke", g:"line", color:"#9aa5b1" },
   baum:    { t:"Baum", g:"point", color:"#7d8f45" },
+  pfosten: { t:"Pfosten", g:"point", color:"#e9ecef" },
   bereich: { t:"Baustellenbereich", g:"area" },
   rasen:   { t:"Rasen / Pflanzfläche", g:"area", color:"#8aa05a" },
-  belag:   { t:"Belag", g:"area", color:"#a7b1bc" }
+  belag:   { t:"Belag", g:"area", color:"#a7b1bc" },
+  tempo30: { t:"Tempo-30-Zone", g:"area", color:"#5b7d9a" }
 };
-const DRAW_ORDER = ["erneuern","strasse","wasser","abwasser","gas","strom","kabel","hecke","baum","bereich","rasen","belag"];
+const DRAW_ORDER = ["erneuern","strasse","fussgaenger","randstein","leitplanke","wasser","abwasser","gas","strom","kabel","hecke","baum","pfosten","bereich","rasen","belag","tempo30"];
 const LEITUNG_HINWEIS = "Gezeichnete Leitungen sind eine Skizze und ersetzen keinen Werkleitungsplan. Vor dem Graben Pläne einholen.";
 const mapDrawing = r => ({ id:r.id, site:r.site_id, kind:r.kind, geom:r.geom, label:r.label || "", seite:r.seite || "beide",
   richtung:r.richtung || "beide", zustand:r.zustand || "", notiz:r.notiz || "", by:r.author || "", createdBy:r.created_by, at:r.created_at,
