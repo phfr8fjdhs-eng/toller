@@ -230,10 +230,15 @@ function updateDrawing(){
 const ROAD_SKIP = { rail:1, transit:1, ferry:1, aerialway:1, pier:1 };
 function roadNet(bb){
   const style = lmap.getStyle() || {};
-  const src = Object.keys(style.sources || {}).find(k => style.sources[k].type === "vector");
-  if(!src || !lmap.querySourceFeatures) return null;
+  const base = Object.keys(style.sources || {}).find(k => k !== "swisstopo" && style.sources[k].type === "vector");
+  if(!lmap.querySourceFeatures) return null;
+  // Strassennetz von swisstopo (swissTLM3D), wenn unter "Ebenen" gewählt und geladen, sonst aus der Grundkarte (OpenStreetMap)
+  const srcs = (typeof chOn === "function" && chOn() && lmap.getSource("swisstopo") ? [["swisstopo", CH_LAYER.strasse]] : []).concat(base ? [[base, "transportation"]] : []);
   let feats = [];
-  try{ feats = lmap.querySourceFeatures(src, { sourceLayer:"transportation" }) || []; }catch(e){ return null; }
+  for(const [src, layer] of srcs){
+    try{ feats = lmap.querySourceFeatures(src, { sourceLayer:layer }) || []; }catch(e){ feats = []; }
+    if(feats.length) break;
+  }
   if(!feats.length) return null;
   const midLat = (bb[1] + bb[3]) / 2, midLng = (bb[0] + bb[2]) / 2;
   const kx = 111320 * Math.cos(midLat * Math.PI / 180), ky = 110574;

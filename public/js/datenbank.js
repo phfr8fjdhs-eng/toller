@@ -84,8 +84,9 @@ function reportedBy(m){
 
 function setMachine(m, patch, logText){
   const old = m.status, before = { status:m.status, reason:m.reason };
-  const prev = { status:m.status, reason:m.reason, site:m.site, by:m.by, at:m.at, foto:m.foto || null };
+  const prev = { status:m.status, reason:m.reason, site:m.site, by:m.by, at:m.at, foto:m.foto || null, pos:m.pos || null };
   Object.assign(m, patch);
+  if(m.pos && "site" in patch && patch.site !== prev.site) m.pos = null;   // Standort gehört zur Baustelle (die Datenbank macht dasselbe)
   stampLocal(m, before);
   trackDemo(m, before);
   if(old !== "broken" && m.status === "broken") onBreak();
@@ -93,6 +94,8 @@ function setMachine(m, patch, logText){
   render();
   if(LIVE) dbMachine(m, patch, prev, old !== "broken" && m.status === "broken");
 }
+
+let posOk = true;      // false, wenn die Datenbank die Spalten pos_lat/pos_lng noch nicht hat (schema.sql erneut ausführen)
 
 // Der Grund einer Materialmeldung: "Material fehlt: Kies 0/32" oder mit Hinweis "Material fehlt: Kies 0/32 · ca. 20 m³".
 // Der Schlüssel ist der Teil vor dem Hinweis. Gleiches Material auf derselben Baustelle wird gemeinsam freigegeben.
@@ -289,9 +292,14 @@ const spartenText = s => spartenOf(s).map(k => SPARTEN[k]).join(" + ");
 // Eine Baustelle ist sichtbar, wenn eine ihrer Sparten im Filter gewählt ist
 const showSite = s => spartenOf(s).some(showSparte);
 let spartenOk = true;  // false, wenn die Datenbank die Spalte weitere_sparten noch nicht hat (schema.sql erneut ausführen)
-const mapMachine = r => ({ id:r.id, name:r.name, typ:r.typ || "", sparte:r.sparte, site:r.site_id, status:r.status, reason:r.reason || "", by:r.reported_name || "", at:r.reported_at || null,
-  h:Number(r.stunden) || 0, hs:Number(r.service_stunden) || 0, iv:r.service_intervall ? Number(r.service_intervall) : null, due:r.service_termin || null,
-  foto:r.foto_pfad || null });
+// Standort (pos, Name und Zeit) nur, wenn er gesetzt ist: spart Speicher bei vielen Maschinen (upsertMachine löscht ihn sonst)
+const mapMachine = r => {
+  const m = { id:r.id, name:r.name, typ:r.typ || "", sparte:r.sparte, site:r.site_id, status:r.status, reason:r.reason || "", by:r.reported_name || "", at:r.reported_at || null,
+    h:Number(r.stunden) || 0, hs:Number(r.service_stunden) || 0, iv:r.service_intervall ? Number(r.service_intervall) : null, due:r.service_termin || null,
+    foto:r.foto_pfad || null };
+  if(r.pos_lat != null && r.pos_lng != null){ m.pos = [Number(r.pos_lng), Number(r.pos_lat)]; m.posBy = r.pos_name || ""; m.posAt = r.pos_at || null; }
+  return m;
+};
 let fotoOk = true;    // false, wenn die Datenbank die Spalte foto_pfad noch nicht hat (schema.sql erneut ausführen)
 let wartungOk = true;  // false, wenn die Datenbank die Wartungs-Spalten noch nicht hat (schema.sql erneut ausführen)
 
@@ -342,7 +350,7 @@ function upsertSite(s){
 }
 function upsertMachine(m){
   const i = machines.findIndex(x => x.id === m.id);
-  if(i >= 0) Object.assign(machines[i], m); else machines.push(m);
+  if(i >= 0){ if(machines[i].pos && !m.pos) machines[i].pos = null; Object.assign(machines[i], m); } else machines.push(m);
 }
 
 async function createSite(v){
@@ -641,7 +649,8 @@ async function loadAll(){
     sb.from("drawings").select("richtung,zustand,notiz").limit(1),
     sb.from("drawings").select("breite,querschnitt").limit(1),
     sb.from("drawings").select("tiefe,durchmesser,material,werk").limit(1),
-    sb.from("drawings").select("hoehe,krone").limit(1)
+    sb.from("drawings").select("hoehe,krone").limit(1),
+    sb.from("machines").select("pos_lat,pos_lng,pos_name,pos_at").limit(1)
   ]);
   const err = res[0].error || res[1].error || res[2].error;
   if(err){ toast("Laden fehlgeschlagen: " + err.message, true); return; }
@@ -658,6 +667,7 @@ async function loadAll(){
   breiteOk = drawingsOk && !res[11].error;                            // ohne die Spalten: Strassen ohne Breite und Querschnitt
   leitOk = drawingsOk && !res[12].error;                              // ohne die Spalten: Leitungen ohne Tiefe, Durchmesser, Material und Werk
   gartenOk = drawingsOk && !res[13].error;                            // ohne die Spalten: Bäume, Mauern und Flächen ohne Höhe und Krone
+  posOk = !res[14].error;                                             // ohne die Spalten: Maschinen nur automatisch angeordnet
   seiteOk = drawingsOk && !res[7].error;                              // ohne Tabelle drawings: Liste mit Hinweis, alles andere läuft
   drawings = drawingsOk ? res[6].data.map(mapDrawing) : [];                               // ohne Spalte weitere_sparten: nur die Hauptsparte
   matsOk = !res[4].error;                                  // ohne Tabelle materials gehen Katalog und freie Eingabe trotzdem

@@ -593,6 +593,45 @@ expect_not "Speicher: ohne Anmeldung sieht niemand etwas" "1" "$(echo "$out" | t
 expect_eq "Speicher: nicht freigegebene Person kann nichts löschen" "0" "$(as_user $U2 "with d as (delete from storage.objects where bucket_id='meldungsfotos' returning 1) select count(*) from d;" | tail -1)"
 expect_eq "Speicher: freigegebene Person löscht das Foto" "1" "$(as_user $U3 "with d as (delete from storage.objects where bucket_id='meldungsfotos' returning 1) select count(*) from d;" | tail -1)"
 
+# ---------------------------------------------------------------- Standort der Maschinen (von Hand auf der Karte)
+echo
+echo "=== Standort der Maschinen (pos_lat, pos_lng) ==="
+PS1=$(as_user $U3 "insert into public.sites(name,sparte,lat,lng) values ('Standortplatz','tief',47.23,8.84) returning id;" | tail -1)
+PS2=$(as_user $U3 "insert into public.sites(name,sparte,lat,lng) values ('Zweiter Platz','tief',47.25,8.86) returning id;" | tail -1)
+PM=$(as_user $U3 "insert into public.machines(name,sparte,status,site_id) values ('Standortbagger','tief','running','$PS1') returning id;" | tail -1)
+pcol () { $P -c "select coalesce(pos_lat::text,'leer')||'|'||coalesce(pos_lng::text,'leer')||'|'||pos_name||'|'||(pos_at is not null)::text from public.machines where id='$PM'"; }
+expect_eq "Standort: neue Maschine ohne Standort (automatisch angeordnet)" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2305, pos_lng=8.8406, pos_name='Fremd', pos_at='2020-01-01' where id='$PM';" >/dev/null
+expect_eq "Standort: Mitarbeiter setzt den Standort, Name und Zeit setzt die Datenbank" "47.2305|8.8406|ma|true" "$(pcol)"
+as_user $U3 "update public.machines set status='waiting', reason='Diesel fehlt' where id='$PM';" >/dev/null
+expect_eq "Standort: andere Änderung (Meldung) lässt den Standort stehen" "47.2305|8.8406|ma|true" "$(pcol)"
+as_user $U4 "update public.machines set pos_name='Fremd' where id='$PM';" >/dev/null
+expect_eq "Standort: Name lässt sich nicht von Hand ändern" "47.2305|8.8406|ma|true" "$(pcol)"
+out=$(as_user $U3 "update public.machines set pos_lat=47.30, pos_lng=8.84 where id='$PM';")
+expect "Standort: mehr als 3 km von der Baustelle wird abgelehnt" "zu weit" "$out"
+out=$(as_user $U3 "update public.machines set pos_lat=47.231, pos_lng=null where id='$PM';")
+expect "Standort: nur Breitengrad ohne Längengrad wird abgelehnt" "Breiten- und Längengrad" "$out"
+out=$(as_user $U3 "update public.machines set pos_lat=95, pos_lng=8.84 where id='$PM';")
+expect "Standort: ungültiger Breitengrad wird abgelehnt" "ERROR" "$out"
+out=$(as_user $U2 "update public.machines set pos_lat=47.2301, pos_lng=8.8401 where id='$PM' returning id;")
+expect_not "Standort: nicht freigegebene Person kann ihn nicht setzen" "$PM" "$out"
+out=$(as_anon "update public.machines set pos_lat=47.2301, pos_lng=8.8401 where id='$PM';")
+expect "Standort: ohne Anmeldung kein Zugriff" "permission denied" "$out"
+as_user $U3 "update public.machines set pos_lat=null, pos_lng=null where id='$PM';" >/dev/null
+expect_eq "Standort: löschen = wieder automatisch angeordnet (Name und Zeit weg)" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2302, pos_lng=8.8402 where id='$PM';" >/dev/null
+as_user $U3 "update public.machines set site_id='$PS2' where id='$PM';" >/dev/null
+expect_eq "Standort: Wechsel auf eine andere Baustelle löscht ihn" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2502, pos_lng=8.8602 where id='$PM';" >/dev/null
+as_user $U3 "update public.machines set site_id=null, status='off', reason='' where id='$PM';" >/dev/null
+expect_eq "Standort: Werkhof löscht ihn" "leer|leer||false" "$(pcol)"
+out=$(as_user $U3 "update public.machines set pos_lat=47.2502, pos_lng=8.8602 where id='$PM' returning coalesce(pos_lat::text,'leer');")
+expect "Standort: im Werkhof gibt es keinen Standort" "leer" "$out"
+out=$(as_user $U3 "insert into public.machines(name,sparte,status,site_id,pos_lat,pos_lng) values ('Gleich platziert','tief','running','$PS1',47.2303,8.8403) returning pos_name;")
+expect "Standort: neue Maschine mit Standort bekommt den Namen der Person" "ma" "$out"
+as_user $U1 "delete from public.sites where id='$PS1';" >/dev/null
+expect_eq "Standort: Baustelle gelöscht -> Maschine im Werkhof ohne Standort" "leer" "$($P -c "select coalesce(pos_lat::text,'leer') from public.machines where name='Gleich platziert'")"
+
 # ---------------------------------------------------------------- Update einer bestehenden (alten) Datenbank
 echo
 echo "=== Update einer alten Datenbank (mit Prozent-Spalten) ==="

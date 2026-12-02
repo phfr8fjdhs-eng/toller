@@ -83,7 +83,7 @@ const logs = [];
 const seenLog = new Set();
 
 let sb = null, me = null, channel = null, subscribedOnce = false;
-let pickCb = null, pickDraft = null;
+let pickCb = null, pickDraft = null, pickAbort = null;   // pickAbort: was "Abbrechen" in der blauen Leiste tut (sonst zurück zur Baustelle)
 let didOverview = false;
 /* =============================================================== Hilfen */
 function el(tag, cls, text){

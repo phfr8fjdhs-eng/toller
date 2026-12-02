@@ -75,6 +75,16 @@ alter table public.machines add column if not exists service_termin    date;
 alter table public.machines add column if not exists foto_pfad text;
 alter table public.machines drop constraint if exists machines_foto_check;
 alter table public.machines add constraint machines_foto_check check (foto_pfad is null or foto_pfad ~ '^[0-9a-f-]{36}/[0-9]{10,16}\.jpg$');
+-- Standort einer Maschine auf der Baustelle: von Hand auf der Karte gesetzt (kein GPS, keine Ortung, keine Personen).
+-- Leer = automatisch angeordnet. Name und Zeit setzt der Trigger machines_pos, der den Standort auch löscht, wenn die Maschine
+-- die Baustelle wechselt oder in den Werkhof kommt, und nur Standorte bis 3 km vom Punkt der Baustelle annimmt.
+alter table public.machines add column if not exists pos_lat  double precision;
+alter table public.machines add column if not exists pos_lng  double precision;
+alter table public.machines add column if not exists pos_name text not null default '';
+alter table public.machines add column if not exists pos_at   timestamptz;
+alter table public.machines drop constraint if exists machines_pos_check;
+alter table public.machines add constraint machines_pos_check check ((pos_lat is null and pos_lng is null)
+  or (pos_lat between -90 and 90 and pos_lng between -180 and 180));
 alter table public.machines drop constraint if exists machines_wartung_check;
 alter table public.machines add constraint machines_wartung_check check (
   stunden between 0 and 999999 and service_stunden between 0 and 999999
@@ -449,6 +459,48 @@ drop trigger if exists machines_stamp_trg on public.machines;
 create trigger machines_stamp_trg
   before insert or update on public.machines
   for each row execute function public.machines_stamp();
+
+-- Standort einer Maschine: gehört zur Baustelle. Wechsel der Baustelle oder Werkhof = gelöscht. Neuer Standort = aktuelle Person
+-- und Zeit, sonst bleiben Name und Zeit, wie sie waren (die Seite kann sie nicht setzen). Nur bis 3 km vom Punkt der Baustelle.
+create or replace function public.machines_pos()
+returns trigger
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  who text;
+  s record;
+begin
+  if new.site_id is null or (tg_op = 'UPDATE' and new.site_id is distinct from old.site_id) then
+    new.pos_lat := null; new.pos_lng := null;
+  end if;
+  if (new.pos_lat is null) <> (new.pos_lng is null) then
+    raise exception 'Standort braucht Breiten- und Längengrad' using errcode = 'check_violation';
+  end if;
+  if tg_op = 'UPDATE' and new.pos_lat is not distinct from old.pos_lat and new.pos_lng is not distinct from old.pos_lng then
+    new.pos_name := old.pos_name; new.pos_at := old.pos_at;
+    return new;
+  end if;
+  if new.pos_lat is null then
+    new.pos_name := ''; new.pos_at := null;
+    return new;
+  end if;
+  select lat, lng into s from public.sites where id = new.site_id;
+  if not found or abs(new.pos_lat - s.lat) * 110574 > 3000
+     or abs(new.pos_lng - s.lng) * 111320 * cos(radians(s.lat)) > 3000 then
+    raise exception 'Standort zu weit von der Baustelle entfernt (über 3 km)' using errcode = 'check_violation';
+  end if;
+  select coalesce(nullif(trim(name), ''), email, '') into who from public.profiles where id = auth.uid();
+  new.pos_name := left(coalesce(who, ''), 60);
+  new.pos_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists machines_pos_trg on public.machines;
+create trigger machines_pos_trg
+  before insert or update on public.machines
+  for each row execute function public.machines_pos();
 
 -- Eigene Materialien: Name der schreibenden Person setzt die Datenbank, Leerzeichen werden bereinigt
 create or replace function public.materials_stamp()

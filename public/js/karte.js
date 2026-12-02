@@ -157,7 +157,8 @@ function machinePositions(){
     ms.forEach((m, i)=>{
       const r = 11 * Math.sqrt(i + 1), a = (i + 1) * 2.39996;            // Sonnenblumen-Spirale
       let h = 0; String(m.id).split("").forEach(c => { h = (h * 31 + c.charCodeAt(0)) % 360; });
-      out.set(String(m.id), { pos:[cx + r * Math.cos(a) / kx, cy + r * Math.sin(a) / ky], heading:h * Math.PI / 180, site:s.id, kx, ky });
+      const own = m.pos && s !== DEPOT;                                  // von Hand gesetzter Standort gewinnt
+      out.set(String(m.id), { pos:own ? [m.pos[0], m.pos[1]] : [cx + r * Math.cos(a) / kx, cy + r * Math.sin(a) / ky], heading:h * Math.PI / 180, site:s.id, kx, ky, own });
     });
   });
   return out;
@@ -262,11 +263,66 @@ function machineInfo(m){
   const who = reportedBy(m); if(who) box.appendChild(el("div", "muted", who));
   const s = m.site ? findSite(m.site) : null;
   box.appendChild(el("div", "muted", m.site ? "Baustelle: " + (s ? s.name : "gelöscht") : "Im Werkhof"));
-  box.appendChild(el("div", "muted small", "Platz auf der Karte: nur angeordnet, nicht der echte Standort."));
+  if(m.site && m.pos){
+    const t = m.posAt ? new Date(m.posAt) : null;
+    box.appendChild(el("div", "muted small", "Standort von Hand gesetzt" + (m.posBy ? " von " + m.posBy : "") + (t && !isNaN(t) ? ", " + needTime(m.posAt) : "") + " (keine Ortung)."));
+  }else box.appendChild(el("div", "muted small", m.site ? "Platz auf der Karte: nur angeordnet, nicht der echte Standort." : "Im Werkhof: fester Platz."));
   const b = el("button", "", m.site ? "Zur Baustelle" : "Zum Werkhof"); b.type = "button"; b.id = "popGo";
   b.onclick = ()=>{ selectSite(loc(m)); flashMachine(m); const d = $("detail"); if(d && d.scrollIntoView) d.scrollIntoView({ behavior:"smooth", block:"start" }); };
   box.appendChild(b);
+  if(m.site && (!LIVE || posOk)){
+    const pl = el("button", "", m.pos ? "Standort verschieben" : "Standort setzen"); pl.type = "button"; pl.id = "popPlace";
+    pl.onclick = ()=>startPlaceMachine(m);
+    box.appendChild(pl);
+    if(m.pos){
+      const au = el("button", "", "Automatisch anordnen"); au.type = "button"; au.id = "popAuto";
+      au.onclick = ()=>setMachinePos(m, null);
+      box.appendChild(au);
+    }
+  }
   return box;
+}
+/* Standort einer Maschine auf der Baustelle, von Hand auf der Karte gesetzt (pos = [Längengrad, Breitengrad]), oder gelöscht
+   (null = wieder automatisch angeordnet). Kein GPS, keine Ortung. Name und Zeit setzt in Live die Datenbank (Trigger machines_pos),
+   die den Standort auch löscht, wenn die Maschine die Baustelle wechselt. Höchstens POS_MAX Meter vom Punkt der Baustelle.
+   Nur im Modus 3D (Karte), darum hier und nicht in datenbank.js (spart Speicher im Modus Leicht). */
+const POS_MAX = 3000;
+async function setMachinePos(m, pos){
+  const s = m.site ? findSite(m.site) : null;
+  if(!s){ toast("Einen Standort gibt es nur auf einer Baustelle, nicht im Werkhof.", true); return false; }
+  if(pos){
+    pos = [Math.round(pos[0] * 1e7) / 1e7, Math.round(pos[1] * 1e7) / 1e7];
+    const d = Math.hypot((pos[0] - s.lng) * 111320 * Math.cos(s.lat * Math.PI / 180), (pos[1] - s.lat) * 110574);
+    if(!(d <= POS_MAX)){ toast("Zu weit von der Baustelle entfernt (über 3 km). Standort nicht gesetzt.", true); return false; }
+  }
+  if(LIVE){
+    if(!posOk){ toast("Standort: " + UPDATE_HINWEIS, true); return false; }
+    const r = await sb.from("machines").update({ pos_lat:pos ? pos[1] : null, pos_lng:pos ? pos[0] : null }).eq("id", m.id).select();
+    if(r.error){ toast("Standort nicht gespeichert: " + r.error.message, true); return false; }
+    if(!r.data || !r.data.length){ toast("Standort nicht gespeichert.", true); return false; }
+    const n = mapMachine(r.data[0]);
+    if(!n.pos) m.pos = null;
+    Object.assign(m, n);
+  }else{
+    m.pos = pos;
+    if(pos){ m.posBy = "Demo"; m.posAt = new Date().toISOString(); }
+  }
+  addLog(m.name + (pos ? ": Standort auf der Karte gesetzt" : ": Standort gelöscht, wieder automatisch angeordnet") + where(m));
+  render();
+  return true;
+}
+
+// Standort setzen: blaue Leiste, dann ein Tipp auf die Karte, wo die Maschine steht
+function startPlaceMachine(m){
+  if(!lmap || !mapReady || !m.site) return;
+  closeMachPopup();
+  if(drawState && typeof endDrawing === "function") endDrawing();
+  const bar = $("pickBar"), txt = bar.querySelector("span"), old = txt.textContent;
+  txt.textContent = "Tippe auf die Karte, wo " + m.name + " steht.";
+  bar.hidden = false; $("map").classList.add("picking");
+  const done = ()=>{ txt.textContent = old; pickAbort = null; };
+  pickAbort = done;
+  pickCb = async (la, ln)=>{ done(); if(await setMachinePos(m, [ln, la])) showMachinePopup(m); };
 }
 function closeMachPopup(){ if(machPopup){ try{ machPopup.remove(); }catch(e){} } machPopup = null; popupMid = null; }
 function showMachinePopup(m){
@@ -691,6 +747,7 @@ const INFOS = [
   { id:"parzellen", g:"Tiefbau", t:"Grundstücksgrenzen", d:"Amtliche Vermessung (swisstopo, Kantone), nur zur Übersicht", on:false, layers:["parzellen"] },
   { id:"baum",     g:"Gartenbau", t:"Bäume", d:"einzelne Bäume, soweit erfasst", on:false, ks:["baum"], z:17 },
   { id:"haeuser",  g:"Karte", t:"3D-Häuser", d:"", on:true, layers:["bauten"] },
+  { id:"swisstopo", g:"Karte", t:"Häuser und Strassen von swisstopo", d:"Amtliche Daten (Landschaftsmodell swissTLM3D) statt OpenStreetMap: 3D-Häuser und Strassennetz für «Strasse erneuern». Nur Schweiz. Noch nicht mit dem echten Dienst geprüft", on:false, layers:[], src:true },
   { id:"relief",   g:"Karte", t:"Relief", d:"Schattierung des Geländes", on:true, layers:["relief"] },
   { id:"zeichnungen", g:"Baustellen", t:"Zeichnungen", d:"Strassen, Leitungen, Bäume, Flächen der Baustellen", on:true,
     layers:["dr-belag", "dr-rasen", "dr-zone", "dr-area-line", "dr-strasse", "dr-band", "dr-band-gruen", "dr-3d", "dr-zebra", "dr-zebra-w", "dr-point", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
@@ -705,8 +762,54 @@ function applyInfos(){
   INFOS.forEach(i=>{
     (i.layers || ["osm-" + i.id]).forEach(id=>{ if(lmap.getLayer(id)) lmap.setLayoutProperty(id, "visibility", infoOn[i.id] ? "visible" : "none"); });
   });
+  chApply();
   osm3dRefresh();
   osmLoad();
+}
+/* Häuser und Strassen von swisstopo: Basiskarte als Vektorkacheln (ch.swisstopo.base.vt, aus dem Landschaftsmodell swissTLM3D,
+   Schema wie OpenMapTiles mit den Ebenen building und transportation). Frei (Open Government Data) mit Quellenangabe
+   "© swisstopo", Fair Use, nur Schweiz. Erst geladen, wenn der Schalter unter "Ebenen" an ist, und beim Ausschalten entfernt.
+   swissBUILDINGS3D selbst (genaue Dächer) gibt es nur als 3D Tiles für Cesium oder als Download (CityGML, DXF): MapLibre kann das
+   nicht zeigen, eine zweite 3D-Bibliothek wäre zu schwer. Kommen keine Häuser, zeigt die Karte wieder OpenStreetMap (chFallback). */
+const CH_VT = "https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/tiles.json";
+const CH_LAYER = { haus:"building", strasse:"transportation" };
+let chFail = false, chErr = 0;
+const chOn = () => !!infoOn.swisstopo && !chFail && !rasterTheme();
+const bautenPaint = () => ({
+  "fill-extrusion-color":mapTheme === "dunkel" ? "#3b4654" : "#d4d8de",
+  "fill-extrusion-height":["interpolate", ["linear"], ["zoom"], 14, 0, 14.6, ["coalesce", ["get", "render_height"], 8]],
+  "fill-extrusion-base":["coalesce", ["get", "render_min_height"], 0],
+  "fill-extrusion-opacity":0.85 });
+function chApply(){
+  if(!lmap || !mapReady) return;
+  const want = chOn();
+  if(want && !lmap.getSource("swisstopo")){
+    chErr = 0;
+    lmap.addSource("swisstopo", { type:"vector", url:CH_VT, attribution:"© swisstopo" });
+    lmap.addLayer({ id:"bauten-ch", type:"fill-extrusion", source:"swisstopo", "source-layer":CH_LAYER.haus, minzoom:14, paint:bautenPaint() }, lmap.getLayer("bauten") ? "bauten" : undefined);
+  }else if(!want && lmap.getSource("swisstopo")){
+    if(lmap.getLayer("bauten-ch")) lmap.removeLayer("bauten-ch");
+    lmap.removeSource("swisstopo");
+  }
+  const h = infoOn.haeuser ? "visible" : "none";
+  if(lmap.getLayer("bauten")) lmap.setLayoutProperty("bauten", "visibility", want ? "none" : h);
+  if(lmap.getLayer("bauten-ch")) lmap.setLayoutProperty("bauten-ch", "visibility", h);
+}
+function chFallback(why){
+  if(chFail) return;
+  chFail = true; chApply();
+  toast("swisstopo: " + why + ". Die Karte zeigt wieder Häuser und Strassen aus OpenStreetMap.", true);
+}
+// Nach dem Laden prüfen: zeigt OpenStreetMap hier Häuser, swisstopo aber keine, stimmt etwas nicht (Dienst, Schema)
+function chCheck(){
+  if(!chOn() || !lmap.getSource("swisstopo") || lmap.getZoom() < 15) return;
+  const c = lmap.getCenter();
+  if(c.lng < 6 || c.lng > 10.4 || c.lat < 45.9 || c.lat > 47.75) return;          // nur in der Schweiz
+  if(lmap.isSourceLoaded && !lmap.isSourceLoaded("swisstopo")) return;
+  const style = lmap.getStyle() || {}, vec = Object.keys(style.sources || {}).find(k => k !== "swisstopo" && style.sources[k].type === "vector");
+  let ch = 0, osm = 0;
+  try{ ch = (lmap.querySourceFeatures("swisstopo", { sourceLayer:CH_LAYER.haus }) || []).length; osm = vec ? (lmap.querySourceFeatures(vec, { sourceLayer:"building" }) || []).length : 0; }catch(e){ return; }
+  if(!ch && osm) chFallback("keine Häuser erhalten");
 }
 function setInfo(id, on){
   infoOn[id] = on;
@@ -860,10 +963,10 @@ function modalInfos(){
   const row = el("div", "inforow");
   const all = el("button", "", "Alle ein"); all.type = "button"; all.id = "infoAll";
   const none = el("button", "", "Alle aus"); none.type = "button"; none.id = "infoNone";
-  const setAll = v => { INFOS.forEach(i => { infoOn[i.id] = v; const c = $("info-" + i.id); if(c) c.checked = v; }); setInfo(INFOS[0].id, v); };
+  const setAll = v => { INFOS.forEach(i => { if(i.src) return; infoOn[i.id] = v; const c = $("info-" + i.id); if(c) c.checked = v; }); setInfo(INFOS[0].id, v); };   // Quelle der Daten bleibt
   all.onclick = ()=>setAll(true); none.onclick = ()=>setAll(false);
   row.appendChild(all); row.appendChild(none); body.appendChild(row);
-  body.appendChild(el("p", "infohint", "Quellen: © OpenStreetMap-Mitwirkende (Strassen, Zeichen), © swisstopo und Kantone (Grundstücke, Luftbild, Landeskarte). Die Angaben können unvollständig oder veraltet sein und ersetzen keine Signalisation vor Ort und keinen Werkleitungsplan."));
+  body.appendChild(el("p", "infohint", "Quellen: © OpenStreetMap-Mitwirkende (Strassen, Zeichen), © swisstopo und Kantone (Grundstücke, Luftbild, Landeskarte, Häuser und Strassen von swisstopo). Die Angaben können unvollständig oder veraltet sein und ersetzen keine Signalisation vor Ort und keinen Werkleitungsplan."));
   infosRefresh = ()=>{
     const s = $("infoState"); if(!s){ infosRefresh = ()=>{}; return; }
     s.textContent = !osmWanted() ? "" : !lmap || !mapReady ? "" : lmap.getZoom() < 15 ? "Zeichen aus OpenStreetMap: näher heranzoomen, dann werden sie geladen."
@@ -937,13 +1040,7 @@ function addMapLayers(){
   // 3D-Häuser aus den Kartendaten (OpenStreetMap-Höhen), erst ab Strassen-Zoom, damit es flüssig bleibt
   if(vec && !rasterTheme()){
     add({ id:"bauten", type:"fill-extrusion", source:vec, "source-layer":"building", minzoom:14,
-      filter:["!=", ["get", "hide_3d"], true],
-      paint:{
-        "fill-extrusion-color":mapTheme === "dunkel" ? "#3b4654" : "#d4d8de",
-        "fill-extrusion-height":["interpolate", ["linear"], ["zoom"], 14, 0, 14.6, ["coalesce", ["get", "render_height"], 8]],
-        "fill-extrusion-base":["coalesce", ["get", "render_min_height"], 0],
-        "fill-extrusion-opacity":0.85
-      } });
+      filter:["!=", ["get", "hide_3d"], true], paint:bautenPaint() });
   }
   addMapImage("baum", treeIconUrl(), 48);
   addMapImage("pfeil", mapTheme === "hell" || mapTheme === "landeskarte" ? arrowIconUrl("#5b6672", "#ffffff") : arrowIconUrl("#f2f4f6", "#1b232c"), 40);
@@ -1156,6 +1253,8 @@ async function initRealMap(cam){
       set3D(cam ? cam.pitch > 0 : true, !!cam);
       applyInfos();
       lmap.on("idle", settleTerrain);
+      lmap.on("idle", chCheck);
+      lmap.on("error", e=>{ if(e && e.sourceId === "swisstopo" && (!e.tile || ++chErr >= 5)) chFallback("Dienst nicht erreichbar"); });
       lmap.on("moveend", settleSoon);
       lmap.on("moveend", ()=>{ clearTimeout(osmTimer); osmTimer = setTimeout(osmLoad, 600); infosRefresh(); osm3dRefresh(); });
       lmap.on("sourcedata", e=>{ if(e && e.sourceId === "dem" && e.tile) settleSoon(); });   // Höhendaten neu da

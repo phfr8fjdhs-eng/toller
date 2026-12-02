@@ -38,7 +38,10 @@ $("addSiteBtn").onclick = ()=>modalSite();
 $("addMachineBtn").onclick = ()=>modalMachine();
 $("historyBtn").onclick = modalHistory;
 $("tablesBtn").onclick = ()=>modalTables("sites");
-$("pickCancel").onclick = ()=>{ pickCb = null; $("pickBar").hidden = true; $("map").classList.remove("picking"); modalSite(pickDraft || undefined); };
+$("pickCancel").onclick = ()=>{
+  const ab = pickAbort; pickCb = null; pickAbort = null; $("pickBar").hidden = true; $("map").classList.remove("picking");
+  if(ab) ab(); else modalSite(pickDraft || undefined);
+};
 
 // Solange ein Finger oder die Maus gedrückt ist, wird nicht automatisch neu gezeichnet.
 document.addEventListener("pointerdown", ()=>{ pressing = true; pressStart = Date.now(); }, true);
