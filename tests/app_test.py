@@ -1033,6 +1033,13 @@ with sync_playwright() as p:
     urls3 = []
     g3 = raw_page(1280, 800, urls=urls3); g3.goto(URL + "?modus=3d"); g3.wait_for_timeout(600)
     check("3D: MapLibre wird erst im 3D-Modus angefordert", any("maplibre" in u for u in urls3))
+    # Module: die Seite besteht aus normalen Skripten in public/js, Karte und 3D-Ansicht werden nur im Modus 3D nachgeladen
+    mods = lambda us: sorted(set(u.rsplit("/", 1)[-1] for u in us if "/js/" in u))
+    check("Module: Leicht laedt nur Basis, Datenbank, Zeichnungen, Oberflaeche und Start (keine Karte, kein 3D)",
+          mods(urls) == ["basis.js", "datenbank.js", "oberflaeche.js", "start.js", "zeichnen.js"], str(mods(urls)))
+    check("Module: 3D laedt Karte und Zeichnen auf der Karte, die 3D-Ansicht noch nicht",
+          "karte.js" in mods(urls3) and "karte-zeichnen.js" in mods(urls3) and "drei.js" not in mods(urls3), str(mods(urls3)))
+    check("Module: Leicht kennt keine Kartenfunktionen (nicht geladen)", g.evaluate("typeof initRealMap") == "undefined" and g.evaluate("typeof open3D") == "undefined")
 
     # Umschalten zur Laufzeit (mit Ersatz-Karte)
     m = raw_page(1280, 800, stubs=True); m.goto(URL + "?modus=3d"); m.wait_for_timeout(700)
@@ -1349,6 +1356,7 @@ with sync_playwright() as p:
     check("Leicht: kein Knopf 3D-Ansicht und three.js wird nie angefordert", l.locator("#open3dBtn").count() == 0 and not any("three" in u for u in urls))
     t = raw_page(1280, 800, stubs=True); t.goto(URL + "?modus=3d"); t.wait_for_timeout(800)
     check("3D: Knopf 3D-Ansicht ist da, noch kein Renderer erzeugt", t.locator("#open3dBtn").count() == 1 and t.evaluate("__three.renderers.length") == 0)
+    check("Module: 3D-Ansicht wird erst beim ersten Tipp nachgeladen", t.evaluate("typeof open3D") == "undefined")
     t.click("#open3dBtn"); t.wait_for_timeout(300)
     check("3D-Ansicht: Fenster offen, Titel mit Sparte", t.locator("#v3d").is_visible() and t.locator("#v3Title").inner_text() == "Kanal Bahnhofstr. · Tiefbau", t.locator("#v3Title").inner_text())
     check("3D-Ansicht: ein Renderer, ein Modell je Maschine (3)", t.evaluate("__three.renderers.length") == 1 and sorted(t.evaluate("__three.machines()")) == [1, 2, 3], str(t.evaluate("__three.machines()")))

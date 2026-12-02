@@ -11,7 +11,7 @@ Kartenklick oder Koordinaten. Was gebraucht wird, schreiben sie danach frei als 
 ## Nur wenn der Nutzer Code ändern will
 
 **Demo-Daten:**
-1. Suche in `public/index.html` die Funktion `loadDemo` und die Liste `sites`.
+1. Suche in `public/js/datenbank.js` die Funktion `loadDemo` und die Liste `sites`.
 2. Füge einen Eintrag hinzu mit `id`, `name`, `sparte`, `x`, `y` (Prozent auf der Skizze) und `lat`, `lng` (echte Position). Es gibt keine Material-Prozente.
 3. Offener Bedarf für die Demo: in `loadDemo` die Liste `needs` mit `N(id, baustellenId, text, stundenAlt)` ergänzen.
 4. Prüfe, dass sich Marker auf der Skizze nicht überlappen und dass die Szene (Boden nach Sparte) und die 3D-Ansicht sinnvoll aussehen.

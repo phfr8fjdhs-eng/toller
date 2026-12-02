@@ -1,0 +1,865 @@
+/* Baustellen-Dashboard: Karte (nur Modus 3D). Wird erst im Modus 3D geladen (loadKarte in basis.js), im Modus Leicht nie.
+   MapLibre, Ebenen, Zeichen aus OpenStreetMap, Kamera, Baustellen und Maschinen auf der Karte. */
+const MAPLIBRE_JS = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js";
+const MAPLIBRE_CSS = "https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css";
+async function loadMapLibre(){
+  if(window.maplibregl) return true;
+  loadCss(MAPLIBRE_CSS);
+  return (await loadScript(MAPLIBRE_JS)) && !!window.maplibregl;
+}
+/* =============================================================== Karte (MapLibre + OpenFreeMap) */
+// Bewusst schlank für Handys: heller Minimal-Stil, keine 3D-Gebäude, Gelände nur als sanftes Relief.
+const MAP_STYLE = "https://tiles.openfreemap.org/styles/positron";
+const DEM_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
+const SITE_R = 35;                     // Radius der Baustellenfläche in Metern, solange keine Strecke gezeichnet ist
+const SITE_LAYERS = ["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text", "dr-tree", "dr-leitung", "dr-line", "dr-strasse", "dr-ern-full", "dr-ern-half", "dr-belag", "dr-rasen", "site-fill", "site-line", "site-dot", "site-label", "site-label-edge"];
+const MACH_KINDS = ["bagger","mini","dumper","lkw","walze","fertiger","lader","tele","platte","maeher","allg"];
+let blinkTimer = null, blinkOn = true;
+
+/* Karte hell (Standard, wie Google Maps) oder dunkel. Die Wahl wird im Gerät gemerkt.
+   Die dunkle Karte wird beim Laden umgefärbt, nie per CSS-Filter (sonst stimmen die Statusfarben nicht). */
+let mapTheme = (()=>{ try{ const v = localStorage.getItem("karte"); return v === "dunkel" || v === "luftbild" || v === "landeskarte" ? v : "hell"; }catch(e){ return "hell"; } })();
+const rasterTheme = () => mapTheme === "luftbild" || mapTheme === "landeskarte";      // Bild von swisstopo statt gezeichneter Karte
+function styleBasemap(){ if(mapTheme === "dunkel") darkenBasemap(); else if(rasterTheme()) photoBasemap(); else lightenBasemap(); }
+// Landeskarte von swisstopo (gedruckte Karte mit Höhenlinien, Wegen, Gewässern, Wald), frei ohne Schlüssel, Quellenangabe Pflicht
+const TOPO_TILES = "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg";
+// Grundstücksgrenzen der amtlichen Vermessung (Kantone, über swisstopo), als durchsichtige Ebene über jeder Karte
+const PARCEL_TILES = "https://wmts.geo.admin.ch/1.0.0/ch.kantone.cadastralwebmap-farbe/default/current/3857/{z}/{x}/{y}.png";
+/* Luftbild: SWISSIMAGE von swisstopo (etwa 10 cm genau, frei nutzbar ohne Schlüssel, Quelle muss genannt werden).
+   Darauf sieht man die echten Fahrbahnen mit Markierungen und Abbiegepfeilen. Stand der Aufnahme: einige Jahre alt möglich. */
+const PHOTO_TILES = "https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg";
+function photoBasemap(){
+  const layers = (lmap.getStyle() || {}).layers || [];
+  const first = layers.find(l => l.type === "symbol");
+  const topo = mapTheme === "landeskarte";
+  lmap.addSource("luftbild", { type:"raster", tiles:[topo ? TOPO_TILES : PHOTO_TILES], tileSize:256, maxzoom:topo ? 18 : 19, attribution:"© swisstopo" });
+  lmap.addLayer({ id:"luftbild", type:"raster", source:"luftbild" }, first ? first.id : undefined);
+  layers.forEach(l=>{                                              // Namen auf dem Foto: weiss mit dunklem Rand, gut lesbar
+    if(topo && l.type === "symbol"){ try{ lmap.setLayoutProperty(l.id, "visibility", "none"); }catch(e){} return; }   // die Landeskarte hat eigene Namen
+    if(l.type === "symbol" && l.layout && l.layout["text-field"]){
+      try{ lmap.setPaintProperty(l.id, "text-color", "#ffffff"); lmap.setPaintProperty(l.id, "text-halo-color", "#0f1419"); }catch(e){}
+    }
+  });
+}
+// Helle Karte: Strassen weiss mit deutlichem Rand, Strassennamen dunkel, damit man sie gut findet
+function lightenBasemap(){
+  ((lmap.getStyle() || {}).layers || []).forEach(l=>{
+    const id = l.id.toLowerCase();
+    const set = (k, v)=>{ try{ lmap.setPaintProperty(l.id, k, v); }catch(e){} };
+    const road = /highway|road|street|transportation|bridge|tunnel/.test(id) && !/rail|name|label|shield/.test(id);
+    if(l.type === "background") set("background-color", "#eceef1");
+    else if(l.type === "line" && road) set("line-color", /casing/.test(id) ? "#aeb6c0" : /path|track/.test(id) ? "#c9ced5" : "#ffffff");
+    else if(l.type === "symbol" && l.layout && l.layout["text-field"] && /highway|road|street|transportation/.test(id)){
+      set("text-color", "#2f3640"); set("text-halo-color", "#ffffff");
+    }
+  });
+}
+function darkenBasemap(){
+  ((lmap.getStyle() || {}).layers || []).forEach(l=>{
+    const id = l.id.toLowerCase();
+    const set = (k, v)=>{ try{ lmap.setPaintProperty(l.id, k, v); }catch(e){} };
+    if(l.type === "background") set("background-color", "#121a22");
+    else if(l.type === "fill"){
+      set("fill-color", /water|ocean|lake|river/.test(id) ? "#0e2231" : /park|wood|forest|grass|landcover/.test(id) ? "#15211c" : /building/.test(id) ? "#1e2731" : "#151d26");
+      set("fill-outline-color", "rgba(0,0,0,0)");
+    }
+    else if(l.type === "line") set("line-color", /water|river/.test(id) ? "#163449" : /boundary|admin/.test(id) ? "#3a4757"
+      : /casing/.test(id) ? "#0b1015" : /motorway|trunk|primary/.test(id) ? "#8592a1" : /rail/.test(id) ? "#39424d" : "#5d6b7c");   // Strassen deutlich heller als der Grund
+    else if(l.type === "symbol" && l.layout && l.layout["text-field"]){
+      set("text-color", /water/.test(id) ? "#4f7a99" : /highway|road|street|transportation/.test(id) ? "#c9d1d9" : "#8b98a5");
+      set("text-halo-color", "#0f1419");
+    }
+  });
+}
+
+function rebuildMap(){
+  if(!lmap) return;
+  const c = lmap.getCenter();
+  const cam = { center:[c.lng, c.lat], zoom:lmap.getZoom(), pitch:lmap.getPitch(), bearing:lmap.getBearing() };
+  closeMachPopup();
+  if(blinkTimer){ clearInterval(blinkTimer); blinkTimer = null; }
+  if(drawState) endDrawing();
+  try{ lmap.remove(); }catch(e){}
+  lmap = null; mapReady = false; $("lmap").innerHTML = "";
+  initRealMap(cam);
+}
+function setMapTheme(t){
+  mapTheme = t;
+  try{ localStorage.setItem("karte", t); }catch(e){}
+  const sel = $("themeSel"); if(sel) sel.value = t;
+  rebuildMap();
+}
+
+function fallbackToSketch(){
+  if(blinkTimer){ clearInterval(blinkTimer); blinkTimer = null; }
+  if(drawState) endDrawing();
+  closeMachPopup();
+  if(lmap){ try{ lmap.remove(); }catch(e){} }
+  lmap = null; mapReady = false;
+  $("lmap").innerHTML = "";
+  $("map").classList.remove("real");
+  render();
+}
+
+// Fläche um einen Punkt (Kreis aus 32 Ecken), solange keine Strecke gezeichnet ist
+function circleRing(lng, lat, r){
+  const dLat = r / 111320, dLng = r / (111320 * Math.cos(lat * Math.PI / 180)), pts = [];
+  for(let i = 0; i <= 64; i++){ const a = i / 64 * 2 * Math.PI; pts.push([lng + dLng*Math.cos(a), lat + dLat*Math.sin(a)]); }
+  return pts;
+}
+
+// Baustellen als Kartendaten: Fläche (nah), Punkt mit Schrift (weit). Farbe = schlechtester Status, Sparte nur als Buchstabe
+function siteGeo(){
+  const areas = [], pts = [], edge = [];
+  sites.concat([DEPOT]).forEach(s=>{
+    const depot = s.id === "depot";
+    const st = depot ? "off" : siteStatus(s);
+    const nOpen = depot ? 0 : openNeeds(s.id).length;
+    const nM = machines.filter(m => loc(m) === s.id).length;
+    const props = {
+      id:s.id, status:st, depot, sel:selected === s.id,
+      dim:!depot && !showSite(s),
+      color:cssVar(STATUS_VAR[st]),
+      label:(s.sparte ? spartenTag(s) + " · " : "") + s.name,
+      sub:(depot ? "" : SHORT[st] + " · ") + nM + (nM === 1 ? " Maschine" : " Maschinen") + (nOpen ? " · " + nOpen + " Bedarf" : "")
+    };
+    props.site = s.id;
+    const ber = depot ? [] : drawings.filter(d => d.site === s.id && d.kind === "bereich" && d.geom && d.geom.type === "Polygon");
+    if(ber.length) ber.forEach(d => areas.push({ type:"Feature", properties:props, geometry:d.geom }));   // gezeichneter Bereich ersetzt den Kreis
+    else areas.push({ type:"Feature", properties:props, geometry:{ type:"Polygon", coordinates:[circleRing(s.lng, s.lat, SITE_R)] } });
+    pts.push({ type:"Feature", properties:props, geometry:{ type:"Point", coordinates:[s.lng, s.lat] } });
+    let top = s.lat + (SITE_R + 3) / 110574, mid = s.lng;
+    if(ber.length){
+      const all = [].concat.apply([], ber.map(d => d.geom.coordinates[0]));
+      top = Math.max.apply(null, all.map(p => p[1])) + 3 / 110574;
+      mid = (Math.min.apply(null, all.map(p => p[0])) + Math.max.apply(null, all.map(p => p[0]))) / 2;
+    }
+    edge.push({ type:"Feature", properties:props, geometry:{ type:"Point", coordinates:[mid, top] } });
+  });
+  return { areas:{ type:"FeatureCollection", features:areas }, pts:{ type:"FeatureCollection", features:pts }, edge:{ type:"FeatureCollection", features:edge } };
+}
+
+// Maschinen stehen auf ihrer Baustelle, verteilt in einer Spirale um die Mitte (oder um den gezeichneten Bereich).
+// Die Position ist nur eine Anordnung zur Übersicht, nicht der echte Standort der Maschine.
+function siteCenter(s){
+  const ber = drawings.find(d => d.site === s.id && d.kind === "bereich" && d.geom && d.geom.type === "Polygon");
+  if(!ber) return [s.lng, s.lat];
+  const ring = ber.geom.coordinates[0].slice(0, -1);
+  return [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
+}
+// Position und Ausrichtung je Maschine (Spirale um die Mitte, etwa 11 m Abstand, Richtung fest je Maschine)
+function machinePositions(){
+  const out = new Map();
+  sites.concat([DEPOT]).forEach(s=>{
+    const ms = machines.filter(m => loc(m) === s.id).sort((a, b) => String(a.name).localeCompare(String(b.name), "de"));
+    const [cx, cy] = siteCenter(s);
+    const kx = 111320 * Math.cos(cy * Math.PI / 180), ky = 110574;
+    ms.forEach((m, i)=>{
+      const r = 11 * Math.sqrt(i + 1), a = (i + 1) * 2.39996;            // Sonnenblumen-Spirale
+      let h = 0; String(m.id).split("").forEach(c => { h = (h * 31 + c.charCodeAt(0)) % 360; });
+      out.set(String(m.id), { pos:[cx + r * Math.cos(a) / kx, cy + r * Math.sin(a) / ky], heading:h * Math.PI / 180, site:s.id, kx, ky });
+    });
+  });
+  return out;
+}
+const machLabel = m => m.name + (m.status === "broken" ? "\nDefekt" : m.status === "waiting" ? "\n" + (m.reason.indexOf("Diesel") === 0 ? "Diesel fehlt" : "Material fehlt") : "");
+const STATUS_RANK = { broken:3, waiting:2, running:1, off:0 };
+/* Wie hoch die Schrift über dem Modell stehen muss (Meter): Höhe plus halbe Tiefe, so wie man sie schräg von oben sieht */
+const liftCache = {};
+function machLift(kind){
+  if(liftCache[kind] == null){
+    let top = 0, rad = 0;
+    (MACH3D[kind] || MACH3D.allg).forEach(([x0, x1, y0, y1, , t])=>{
+      top = Math.max(top, t);
+      rad = Math.max(rad, Math.hypot(x0, y0), Math.hypot(x1, y1), Math.hypot(x0, y1), Math.hypot(x1, y0));
+    });
+    liftCache[kind] = Math.round((top * 0.9 + rad * 0.55 + 0.6) * 10) / 10;
+  }
+  return liftCache[kind];
+}
+function machineGeo(pos){
+  pos = pos || machinePositions();
+  return { type:"FeatureCollection", features:machines.filter(m => pos.has(String(m.id))).map(m=>{
+    const p = pos.get(String(m.id)), k = machKind(m.typ);
+    return { type:"Feature", geometry:{ type:"Point", coordinates:p.pos },
+      properties:{ id:String(m.id), site:p.site, status:m.status, rank:STATUS_RANK[m.status] || 0, lift:machLift(k),
+                   img:"mi-" + k + "-" + m.status, dim:!showSparte(m.sparte), label:machLabel(m) } };
+  }) };
+}
+/* 3D-Modelle der Maschinen aus Blöcken in echter Grösse (Meter): [vorne von, bis, links von, bis, unten, oben, Farbe].
+   Farben neutral (nie Statusfarben), der Status steht im Ring am Boden und in der Schrift. */
+const M3 = { body:"#e3e7eb", body2:"#b4bdc6", dark:"#30363d", cab:"#2d4a63", arm:"#cfd6dd", tool:"#4b525a", box:"#c3cad2", seat:"#23272c", steel:"#8a949e" };
+// Pfosten eines Schutzdachs (vier dünne Säulen) als Blöcke
+const posts = (x0, x1, y0, y1, b, t) => [[x0, x0 + 0.08, y0, y0 + 0.08, b, t, "dark"], [x1 - 0.08, x1, y0, y0 + 0.08, b, t, "dark"],
+  [x0, x0 + 0.08, y1 - 0.08, y1, b, t, "dark"], [x1 - 0.08, x1, y1 - 0.08, y1, b, t, "dark"]];
+const MACH3D = {
+  bagger:[[-2.25,2.25,0.9,1.5,0,0.9,"dark"],[-2.25,2.25,-1.5,-0.9,0,0.9,"dark"],[-1.3,1.3,-0.9,0.9,0.5,1.0,"dark"],
+          [-2.2,1.0,-1.25,1.25,1.0,1.25,"body2"],[-2.0,-0.3,-1.25,0,1.25,2.2,"body"],[-2.35,-1.9,-1.25,1.25,1.0,2.15,"body2"],
+          [0,1.15,0.25,1.2,1.25,3.0,"cab"],[-0.05,1.2,0.2,1.25,3.0,3.15,"body"],
+          [1.0,1.8,-0.4,0.1,1.4,2.0,"body"],[1.8,2.6,-0.4,0.1,2.0,2.7,"body"],[2.6,3.6,-0.4,0.1,2.55,3.05,"body"],[3.6,4.3,-0.4,0.1,2.4,2.9,"body"],
+          [4.3,4.7,-0.33,0.03,0.75,2.9,"arm"],[4.25,5.25,-0.65,0.35,0,0.8,"tool"]],
+  mini:[[-0.85,0.85,0.4,0.7,0,0.42,"dark"],[-0.85,0.85,-0.7,-0.4,0,0.42,"dark"],[0.85,1.0,-0.75,0.75,0,0.42,"body2"],
+        [-0.9,0.55,-0.65,0.65,0.45,1.05,"body"],[-0.2,0.35,-0.05,0.45,1.05,1.4,"seat"]].concat(posts(-0.35, 0.5, -0.3, 0.55, 1.05, 2.25),
+        [[-0.4,0.55,-0.35,0.6,2.25,2.35,"body"],[0.55,1.0,-0.3,-0.05,0.9,1.4,"body"],[1.0,1.5,-0.3,-0.05,1.3,1.6,"body"],[1.5,1.7,-0.28,-0.08,0.35,1.6,"arm"],[1.5,2.0,-0.42,0.08,0,0.4,"tool"]]),
+  dumper:[[0.55,1.45,0.72,1.17,0,1.15,"dark"],[0.55,1.45,-1.17,-0.72,0,1.15,"dark"],[-1.6,-0.7,0.72,1.17,0,1.15,"dark"],[-1.6,-0.7,-1.17,-0.72,0,1.15,"dark"],
+          [-1.7,1.6,-0.65,0.65,0.45,0.95,"dark"],[0.2,2.0,-0.95,0.95,0.95,1.85,"body"],[0.3,1.9,-0.85,0.85,1.85,1.9,"tool"],
+          [-1.85,-0.6,-0.62,0.62,0.95,1.6,"body"],[-0.6,-0.2,-0.3,0.3,0.95,1.35,"seat"]].concat(posts(-0.97, -0.83, -0.62, 0.62, 0.95, 2.3),
+          [[-0.97,-0.83,-0.62,0.62,2.3,2.42,"dark"]]),
+  lkw:[[-4.0,3.9,-0.5,0.5,0.5,1.1,"dark"],[2.5,3.5,0.8,1.25,0,1.1,"dark"],[2.5,3.5,-1.25,-0.8,0,1.1,"dark"],[-3.5,-1.1,0.8,1.25,0,1.1,"dark"],[-3.5,-1.1,-1.25,-0.8,0,1.1,"dark"],
+       [2.1,4.0,-1.23,1.23,1.1,3.05,"body"],[3.92,4.04,-1.1,1.1,2.1,2.9,"cab"],[-4.0,2.0,-1.23,1.23,1.25,2.6,"box"],[-3.9,1.9,-1.13,1.13,2.6,2.65,"tool"]],
+  walze:[[1.0,1.9,-0.85,0.85,0,1.2,"steel"],[-1.9,-1.0,-0.85,0.85,0,1.2,"steel"],[1.0,1.9,-0.92,0.92,1.2,1.45,"body2"],[-1.9,-1.0,-0.92,0.92,1.2,1.45,"body2"],
+         [-1.0,1.0,-0.75,0.75,0.4,1.55,"body"],[-0.5,0.4,-0.6,0.6,1.55,1.75,"dark"],[-0.35,0.1,-0.25,0.25,1.75,2.15,"seat"]].concat(posts(-0.65, 0.65, -0.72, 0.72, 1.55, 2.85),
+         [[-0.68,0.68,-0.75,0.75,2.85,2.95,"body"]]),
+  fertiger:[[-1.3,1.7,0.8,1.25,0,0.7,"dark"],[-1.3,1.7,-1.25,-0.8,0,0.7,"dark"],[-1.5,1.6,-1.2,1.2,0.7,1.9,"body"],
+            [1.6,3.0,-1.5,1.5,0.6,1.45,"body2"],[1.7,2.9,-1.35,1.35,1.4,1.46,"tool"],[-2.9,-1.9,-1.75,1.75,0,0.6,"tool"],
+            [-1.9,-0.4,-1.2,1.2,1.9,2.05,"dark"]].concat(posts(-2.0, -0.2, -1.3, 1.3, 2.05, 3.0), [[-2.05,-0.15,-1.35,1.35,3.0,3.12,"body"]]),
+  lader:[[0.6,1.6,0.7,1.3,0,1.5,"dark"],[0.6,1.6,-1.3,-0.7,0,1.5,"dark"],[-2.2,-1.2,0.7,1.3,0,1.5,"dark"],[-2.2,-1.2,-1.3,-0.7,0,1.5,"dark"],
+         [-2.75,-0.5,-0.85,0.85,0.6,1.95,"body"],[-2.95,-2.6,-1.0,1.0,0.5,1.5,"body2"],[-0.3,1.6,-0.55,0.55,0.5,1.1,"dark"],
+         [-1.0,0.3,-0.7,0.7,1.6,3.15,"cab"],[-1.05,0.35,-0.75,0.75,3.15,3.28,"body"],
+         [0.3,2.4,-0.72,-0.5,1.0,1.4,"arm"],[0.3,2.4,0.5,0.72,1.0,1.4,"arm"],[2.3,3.3,-1.25,1.25,0,1.0,"tool"]],
+  tele:[[0.8,1.9,0.7,1.2,0,1.2,"dark"],[0.8,1.9,-1.2,-0.7,0,1.2,"dark"],[-1.9,-0.8,0.7,1.2,0,1.2,"dark"],[-1.9,-0.8,-1.2,-0.7,0,1.2,"dark"],
+        [-2.0,2.0,-0.88,0.88,0.6,1.35,"body"],[-0.6,1.0,0.1,0.88,1.35,2.75,"cab"],[-0.65,1.05,0.05,0.93,2.75,2.88,"body"],
+        [-1.8,-0.2,-0.6,-0.15,1.6,2.2,"body"],[-0.2,1.5,-0.6,-0.15,2.0,2.6,"body"],[1.5,3.2,-0.55,-0.2,2.4,3.0,"arm"],[3.2,4.3,-0.55,-0.2,2.8,3.3,"arm"],
+        [4.3,4.45,-0.6,0.6,2.4,3.3,"dark"],[4.45,5.4,-0.5,0.5,2.4,2.5,"tool"]],
+  platte:[[-0.45,0.45,-0.3,0.3,0,0.25,"tool"],[-0.25,0.25,-0.2,0.2,0.25,0.7,"body"],[-1.0,-0.3,-0.2,0.2,0.85,0.95,"dark"]],
+  maeher:[[0.4,1.4,-0.65,0.65,0,0.3,"tool"],[-0.9,0.5,-0.45,0.45,0.25,0.9,"body"],[-0.6,-0.2,-0.25,0.25,0.9,1.35,"seat"],
+          [-0.95,-0.45,0.45,0.7,0,0.65,"dark"],[-0.95,-0.45,-0.7,-0.45,0,0.65,"dark"]],
+  allg:[[-1.8,1.8,-0.95,0.95,0.6,1.7,"body"],[-1.3,0.1,-0.8,0.8,1.7,2.95,"cab"],[-1.35,0.15,-0.85,0.85,2.95,3.08,"body"],
+        [0.8,1.8,0.75,1.2,0,1.3,"dark"],[0.8,1.8,-1.2,-0.75,0,1.3,"dark"],[-1.8,-0.8,0.75,1.2,0,1.3,"dark"],[-1.8,-0.8,-1.2,-0.75,0,1.3,"dark"]]
+};
+function mach3dGeo(pos){
+  pos = pos || machinePositions();
+  const feats = [];
+  machines.forEach(m=>{
+    const p = pos.get(String(m.id)); if(!p) return;
+    const parts = MACH3D[machKind(m.typ)] || MACH3D.allg, c = Math.cos(p.heading), sn = Math.sin(p.heading), dim = !showSparte(m.sparte);
+    const toLL = (x, y) => [p.pos[0] + (x * c - y * sn) / p.kx, p.pos[1] + (x * sn + y * c) / p.ky];
+    let rad = 0;
+    parts.forEach(([x0, x1, y0, y1, base, top, col])=>{
+      const ring = [toLL(x0, y0), toLL(x1, y0), toLL(x1, y1), toLL(x0, y1), toLL(x0, y0)];
+      rad = Math.max(rad, Math.hypot(x0, y0), Math.hypot(x1, y1), Math.hypot(x0, y1), Math.hypot(x1, y0));
+      feats.push({ type:"Feature", geometry:{ type:"Polygon", coordinates:[ring] },
+        properties:{ mid:String(m.id), site:p.site, part:true, base, top, color:dim ? "#4b525b" : M3[col] } });
+    });
+    // Ring am Boden in der Statusfarbe
+    const r = rad + 1, ring = [];
+    for(let i = 0; i <= 28; i++){ const a = i / 28 * 2 * Math.PI; ring.push([p.pos[0] + r * Math.cos(a) / p.kx, p.pos[1] + r * Math.sin(a) / p.ky]); }
+    feats.push({ type:"Feature", geometry:{ type:"LineString", coordinates:ring },
+      properties:{ mid:String(m.id), site:p.site, ring:true, status:m.status, color:cssVar(STATUS_VAR[m.status]), dim } });
+  });
+  return { type:"FeatureCollection", features:feats };
+}
+
+/* Fenster mit den Angaben zur Maschine (beim Antippen auf der Karte oder aus der Tabelle). Nur textContent. */
+function machineInfo(m){
+  const box = el("div", "mpop");
+  box.appendChild(el("strong", "", m.name));
+  box.appendChild(el("div", "muted", [m.typ, m.sparte ? SPARTEN[m.sparte] : ""].filter(Boolean).join(" · ")));
+  const st = el("div", "st");
+  st.appendChild(el("span", "dot " + m.status));
+  st.appendChild(el("span", "", m.status === "waiting" ? m.reason : LABEL[m.status]));
+  box.appendChild(st);
+  const who = reportedBy(m); if(who) box.appendChild(el("div", "muted", who));
+  const s = m.site ? findSite(m.site) : null;
+  box.appendChild(el("div", "muted", m.site ? "Baustelle: " + (s ? s.name : "gelöscht") : "Im Werkhof"));
+  box.appendChild(el("div", "muted small", "Platz auf der Karte: nur angeordnet, nicht der echte Standort."));
+  const b = el("button", "", m.site ? "Zur Baustelle" : "Zum Werkhof"); b.type = "button"; b.id = "popGo";
+  b.onclick = ()=>{ selectSite(loc(m)); flashMachine(m); const d = $("detail"); if(d && d.scrollIntoView) d.scrollIntoView({ behavior:"smooth", block:"start" }); };
+  box.appendChild(b);
+  return box;
+}
+function closeMachPopup(){ if(machPopup){ try{ machPopup.remove(); }catch(e){} } machPopup = null; popupMid = null; }
+function showMachinePopup(m){
+  if(!lmap || !mapReady || !maplibregl.Popup) return;
+  const p = machinePositions().get(String(m.id)); if(!p) return;
+  closeMachPopup();
+  popupMid = String(m.id);
+  machPopup = new maplibregl.Popup({ closeButton:true, maxWidth:"260px", offset:14, className:"machpopup" })
+    .setLngLat(p.pos).setDOMContent(machineInfo(m)).addTo(lmap);
+  if(machPopup.on) machPopup.on("close", ()=>{ if(popupMid === String(m.id)){ machPopup = null; popupMid = null; } });
+}
+function drawingGeo(){
+  return { type:"FeatureCollection", features:drawings.filter(d => d.kind !== "bereich" && DRAW_KINDS[d.kind] && d.geom && !(drawState && drawState.edit === d.id)).map(d=>{
+    const site = findSite(d.site);
+    const half = d.seite === "links" || d.seite === "rechts";
+    return { type:"Feature", geometry:d.geom, properties:{ id:d.id, site:d.site, kind:d.kind, color:DRAW_KINDS[d.kind].color || "#a7b1bc",
+      w:half ? 0.5 : 1, off:d.seite === "rechts" ? 1 : d.seite === "links" ? -1 : 0, dir:dirOf(d) ? (d.richtung === "hin" ? 1 : -1) : 0,
+      text:DRAW_KINDS[d.kind].t.replace(/ \/.*$/, "") + drawingExtra(d), dim:!!(site && !showSite(site)) } };
+  }) };
+}
+function previewGeo(){
+  const f = [];
+  if(drawState){
+    const pts = drawState.pts, g = DRAW_KINDS[drawState.kind].g;
+    if(!(DRAW_KINDS[drawState.kind].snap && !drawState.manual)) pts.forEach((p, i) => f.push({ type:"Feature", properties:{ sel:drawState.sel === i }, geometry:{ type:"Point", coordinates:p } }));
+    const sd = drawState.seite;
+    if(g !== "point" && pts.length >= 2) f.push({ type:"Feature", properties:{ band:!!DRAW_KINDS[drawState.kind].snap, w:sd === "beide" ? 1 : 0.5, off:sd === "rechts" ? 1 : sd === "links" ? -1 : 0 },
+      geometry:{ type:"LineString", coordinates:g === "area" && pts.length >= 3 ? pts.concat([pts[0]]) : pts } });
+    (drawState.taps || []).forEach(p => f.push({ type:"Feature", properties:{ tap:true }, geometry:{ type:"Point", coordinates:p } }));
+    if(g === "area" && pts.length >= 3) f.push({ type:"Feature", properties:{}, geometry:{ type:"Polygon", coordinates:[pts.concat([pts[0]])] } });
+  }
+  return { type:"FeatureCollection", features:f };
+}
+
+// Bild je Maschinenart und Status: Silhouette auf dunklem Grund, Ring in der Statusfarbe (Grösse bleibt beim Zoomen gleich)
+function machIconUrl(kind, status){
+  const svg = sv("svg", { xmlns:SVGNS, width:64, height:64, viewBox:"0 0 64 64" });
+  svg.appendChild(sv("circle", { cx:32, cy:32, r:27, fill:"#1a222c", stroke:cssVar(STATUS_VAR[status]), "stroke-width":7 }));
+  const g = sv("g", { transform:"translate(9.6 18) scale(1.4)" });
+  g.appendChild(machShape(kind));
+  svg.appendChild(g);
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+function treeIconUrl(){
+  const svg = sv("svg", { xmlns:SVGNS, width:48, height:48, viewBox:"0 0 48 48" });
+  svg.appendChild(sv("circle", { cx:24, cy:24, r:19, fill:"#55703a", stroke:"#2c3a1f", "stroke-width":3 }));
+  svg.appendChild(sv("circle", { cx:19, cy:19, r:7, fill:"#6f8c4a" }));
+  svg.appendChild(sv("circle", { cx:24, cy:24, r:3, fill:"#3a2a1a" }));
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+/* ===== Ebenen der Karte: alles einzeln ein- und ausschaltbar (Knopf "Ebenen"), im Gerät gemerkt =====
+   layers = Ebenen der Karte, die es schon gibt. ks = Arten aus OpenStreetMap (Punkte, live über Overpass geholt, siehe osmLoad).
+   Farben der Zeichen: dunkel auf weiss, nie Statusfarben. */
+const INFOS = [
+  { id:"richtung", g:"Strasse", t:"Fahrtrichtungen", d:"Pfeile je Fahrtrichtung, Einbahnstrassen", on:true, layers:["road-dir-one", "road-dir-hin", "road-dir-her"] },
+  { id:"zebra",    g:"Strasse", t:"Fussgängerstreifen", d:"Zebrastreifen und andere Übergänge", on:true, ks:["zebra"], z:16 },
+  { id:"ampel",    g:"Strasse", t:"Ampeln", d:"Lichtsignale", on:true, ks:["ampel"], z:15.5 },
+  { id:"vortritt", g:"Strasse", t:"Stopp und kein Vortritt", d:"Signale an Einmündungen", on:true, ks:["stop", "vortritt"], z:16 },
+  { id:"kreisel",  g:"Strasse", t:"Kreisel", d:"Kreisverkehr", on:true, ks:["kreisel"], z:15 },
+  { id:"tempo",    g:"Strasse", t:"Tempolimits", d:"Höchstgeschwindigkeit je Strassenstück", on:true, ks:["tempo"], z:16 },
+  { id:"bus",      g:"Strasse", t:"Bushaltestellen", d:"mit Namen", on:true, ks:["bus"], z:15.5 },
+  { id:"parken",   g:"Strasse", t:"Parkplätze", d:"", on:false, ks:["parken"], z:16 },
+  { id:"schacht",  g:"Tiefbau", t:"Schächte", d:"Schachtdeckel, soweit in OpenStreetMap erfasst (oft lückenhaft)", on:false, ks:["schacht"], z:17 },
+  { id:"hydrant",  g:"Tiefbau", t:"Hydranten", d:"soweit erfasst", on:false, ks:["hydrant"], z:16.5 },
+  { id:"lampe",    g:"Tiefbau", t:"Strassenlampen", d:"soweit erfasst", on:false, ks:["lampe"], z:17 },
+  { id:"parzellen", g:"Tiefbau", t:"Grundstücksgrenzen", d:"Amtliche Vermessung (swisstopo, Kantone), nur zur Übersicht", on:false, layers:["parzellen"] },
+  { id:"baum",     g:"Gartenbau", t:"Bäume", d:"einzelne Bäume, soweit erfasst", on:false, ks:["baum"], z:17 },
+  { id:"haeuser",  g:"Karte", t:"3D-Häuser", d:"", on:true, layers:["bauten"] },
+  { id:"relief",   g:"Karte", t:"Relief", d:"Schattierung des Geländes", on:true, layers:["relief"] },
+  { id:"zeichnungen", g:"Baustellen", t:"Zeichnungen", d:"Strassen, Leitungen, Bäume, Flächen der Baustellen", on:true,
+    layers:["dr-belag", "dr-rasen", "dr-area-line", "dr-strasse", "dr-ern-full", "dr-ern-full-w", "dr-ern-half", "dr-ern-half-w", "dr-ern-dir", "dr-dir", "dr-line", "dr-leitung", "dr-tree", "dr-label", "dr-label-area"] },
+  { id:"maschinen", g:"Baustellen", t:"Maschinen", d:"Bilder, 3D-Modelle und Namen", on:true, layers:["mach-3d", "mach-ring", "mach-label", "mach-icon", "mach-icon-text"] }
+];
+let infoOn = (()=>{ let s = {}; try{ s = JSON.parse(localStorage.getItem("karteInfos") || "{}") || {}; }catch(e){}
+  const o = {}; INFOS.forEach(i => { o[i.id] = typeof s[i.id] === "boolean" ? s[i.id] : i.on; }); return o; })();
+function applyInfos(){
+  if(!lmap || !mapReady) return;
+  INFOS.forEach(i=>{
+    (i.layers || ["osm-" + i.id]).forEach(id=>{ if(lmap.getLayer(id)) lmap.setLayoutProperty(id, "visibility", infoOn[i.id] ? "visible" : "none"); });
+  });
+  osmLoad();
+}
+function setInfo(id, on){
+  infoOn[id] = on;
+  try{ localStorage.setItem("karteInfos", JSON.stringify(infoOn)); }catch(e){}
+  applyInfos();
+}
+/* Punkte aus OpenStreetMap (Zebrastreifen, Ampeln, Schächte, Bäume usw.) stehen nicht in den Kartenkacheln. Sie werden für den
+   sichtbaren Ausschnitt beim Dienst Overpass geholt (gratis, ohne Schlüssel, Fair Use): erst ab Zoom 15, je Feld von etwa
+   1.5 km nur einmal, eine Anfrage nach der anderen. Gesendet wird nur der Kartenausschnitt, nie Daten der Firma.
+   Fällt der Dienst aus, fehlen nur diese Zeichen, die Karte läuft weiter. */
+const OSM_URL = "https://overpass-api.de/api/interpreter", OSM_CELL = 14, OSM_MAX = 30000;
+let osmCells = {}, osmFeat = [], osmSeen = {}, osmBusy = false, osmState = "", osmTimer = 0;
+const osmWanted = () => INFOS.some(i => i.ks && infoOn[i.id]);
+function osmQuery(s, w, n, e){
+  const b = "(" + [s, w, n, e].map(v => v.toFixed(5)).join(",") + ")";
+  return "[out:json][timeout:25];(" +
+    'node["highway"~"^(crossing|traffic_signals|bus_stop|stop|give_way|street_lamp|mini_roundabout)$"]' + b + ";" +
+    'node["man_made"="manhole"]' + b + ';node["emergency"="fire_hydrant"]' + b + ';node["natural"="tree"]' + b + ";" +
+    'way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street)$"]["maxspeed"]' + b + ";" +
+    'way["junction"="roundabout"]' + b + ';nwr["amenity"="parking"]' + b + ";);out center tags qt;";
+}
+// Ein Element von OpenStreetMap -> Art und kurzer Text (oder null, wenn es nicht gezeigt wird)
+function osmKind(tg){
+  const h = tg.highway;
+  if(h === "crossing") return ["zebra", ""];
+  if(h === "traffic_signals") return ["ampel", ""];
+  if(h === "bus_stop") return ["bus", String(tg.name || "").slice(0, 40)];
+  if(h === "stop") return ["stop", ""];
+  if(h === "give_way") return ["vortritt", ""];
+  if(h === "street_lamp") return ["lampe", ""];
+  if(h === "mini_roundabout" || tg.junction === "roundabout") return ["kreisel", ""];
+  if(tg.man_made === "manhole") return ["schacht", ""];
+  if(tg.emergency === "fire_hydrant") return ["hydrant", ""];
+  if(tg.natural === "tree") return ["baum", ""];
+  if(tg.amenity === "parking") return ["parken", ""];
+  if(h && /^[0-9]{1,3}$/.test(String(tg.maxspeed || ""))) return ["tempo", String(tg.maxspeed)];
+  return null;
+}
+function osmAdd(json){
+  ((json && json.elements) || []).forEach(x=>{
+    const key = x.type + x.id; if(osmSeen[key] || osmFeat.length >= OSM_MAX) return;
+    const lat = x.lat != null ? x.lat : x.center && x.center.lat, lon = x.lon != null ? x.lon : x.center && x.center.lon;
+    const k = osmKind(x.tags || {});
+    if(!k || typeof lat !== "number" || typeof lon !== "number") return;
+    osmSeen[key] = 1;
+    osmFeat.push({ type:"Feature", geometry:{ type:"Point", coordinates:[lon, lat] }, properties:{ k:k[0], t:k[1] } });
+  });
+  const src = lmap && lmap.getSource("osm"); if(src) src.setData({ type:"FeatureCollection", features:osmFeat });
+}
+function osmLoad(){
+  clearTimeout(osmTimer);
+  if(!lmap || !mapReady || osmBusy || !osmWanted() || lmap.getZoom() < 15 || typeof fetch !== "function") return;
+  const b = lmap.getBounds(), n = Math.pow(2, OSM_CELL);
+  const tx = lng => Math.floor((lng + 180) / 360 * n);
+  const ty = lat => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n); };
+  const lngOf = x => x / n * 360 - 180, latOf = y => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+  const x0 = tx(b.getWest()), x1 = tx(b.getEast()), y0 = ty(b.getNorth()), y1 = ty(b.getSouth());
+  if((x1 - x0 + 1) * (y1 - y0 + 1) > 9) return;                   // sehr flacher Blick über ein grosses Gebiet: nichts holen
+  let cell = null;
+  for(let x = x0; x <= x1 && !cell; x++) for(let y = y0; y <= y1 && !cell; y++){
+    const st = osmCells[x + "/" + y];
+    if(!st || (st.err && Date.now() - st.err > 60000)) cell = [x, y];
+  }
+  if(!cell) return;
+  const key = cell[0] + "/" + cell[1], m = lmap;
+  osmBusy = true; osmCells[key] = { busy:1 }; osmState = "lädt"; infosRefresh();
+  const ctl = typeof AbortController === "function" ? new AbortController() : null;
+  const kill = setTimeout(()=>{ if(ctl) ctl.abort(); }, 30000);
+  fetch(OSM_URL, { method:"POST", body:"data=" + encodeURIComponent(osmQuery(latOf(cell[1] + 1), lngOf(cell[0]), latOf(cell[1]), lngOf(cell[0] + 1))),
+                   headers:{ "Content-Type":"application/x-www-form-urlencoded" }, signal:ctl ? ctl.signal : undefined })
+    .then(r => { if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+    .then(j => { osmCells[key] = { ok:1 }; osmState = "geladen"; if(lmap === m) osmAdd(j); })
+    .catch(()=>{ osmCells[key] = { err:Date.now() }; osmState = "nicht erreichbar"; })
+    .then(()=>{ clearTimeout(kill); osmBusy = false; infosRefresh(); if(lmap === m) osmTimer = setTimeout(osmLoad, 1200); });
+}
+// Zeichen für die Punkte aus OpenStreetMap: weisses Schild mit dunklem Bild (keine Statusfarben)
+function osmIconUrl(k){
+  const svg = sv("svg", { xmlns:SVGNS, width:44, height:44, viewBox:"0 0 44 44" }), ink = "#26303b";
+  const add = (tag, a) => { const n = sv(tag, a); svg.appendChild(n); return n; };
+  const txt = (s, size) => { add("text", { x:22, y:22 + size * 0.36, "text-anchor":"middle", "font-family":"Arial, Helvetica, sans-serif", "font-weight":"bold", "font-size":size, fill:ink }).textContent = s; };
+  if(k === "tempo"){ add("circle", { cx:22, cy:22, r:18, fill:"#ffffff", stroke:ink, "stroke-width":4 }); }
+  else if(k === "vortritt"){ add("path", { d:"M4 7 H40 L22 39 Z", fill:"#ffffff", stroke:ink, "stroke-width":4, "stroke-linejoin":"round" }); }
+  else if(k === "stop"){ add("path", { d:"M14 3 H30 L41 14 V30 L30 41 H14 L3 30 V14 Z", fill:ink, stroke:"#ffffff", "stroke-width":2 });
+    add("text", { x:22, y:27, "text-anchor":"middle", "font-family":"Arial, Helvetica, sans-serif", "font-weight":"bold", "font-size":13, fill:"#ffffff" }).textContent = "STOP"; }
+  else {
+    add("rect", { x:3, y:3, width:38, height:38, rx:9, fill:"#ffffff", stroke:ink, "stroke-width":3 });
+    if(k === "zebra") [9, 16.5, 24, 31.5].forEach(x => add("rect", { x:x, y:10, width:4.5, height:24, fill:ink }));
+    else if(k === "ampel"){ add("rect", { x:15, y:7, width:14, height:30, rx:4, fill:ink }); [13, 22, 31].forEach(y => add("circle", { cx:22, cy:y, r:3.2, fill:"#ffffff" })); }
+    else if(k === "kreisel"){ add("circle", { cx:22, cy:22, r:10, fill:"none", stroke:ink, "stroke-width":5, "stroke-dasharray":"15 6" }); }
+    else if(k === "bus") txt("H", 26);
+    else if(k === "parken") txt("P", 26);
+    else if(k === "hydrant") txt("Hy", 19);
+    else if(k === "schacht"){ add("circle", { cx:22, cy:22, r:12, fill:"none", stroke:ink, "stroke-width":3.5 }); add("path", { d:"M13.5 13.5 L30.5 30.5 M30.5 13.5 L13.5 30.5", stroke:ink, "stroke-width":3 }); }
+    else if(k === "lampe"){ add("path", { d:"M17 36 V14 Q17 9 24 9 H30", fill:"none", stroke:ink, "stroke-width":3.5, "stroke-linecap":"round" }); add("circle", { cx:30, cy:13, r:4.5, fill:ink }); }
+  }
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+const OSM_ICONS = ["zebra", "ampel", "stop", "vortritt", "kreisel", "tempo", "bus", "parken", "schacht", "hydrant", "lampe"];
+function osmLayers(font){
+  return INFOS.filter(i => i.ks).map(i=>{
+    const l = { id:"osm-" + i.id, type:"symbol", source:"osm", minzoom:i.z, filter:["match", ["get", "k"], i.ks, true, false],
+      layout:{ "icon-image":i.id === "baum" ? "baum" : ["concat", "osm-", ["get", "k"]], "icon-allow-overlap":true, "icon-ignore-placement":true,
+               "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.6, 19, i.id === "baum" ? 0.8 : 1.2], "visibility":infoOn[i.id] ? "visible" : "none" },
+      paint:{} };
+    if(i.id === "tempo"){ Object.assign(l.layout, { "text-field":["get", "t"], "text-font":font, "text-size":["interpolate", ["linear"], ["zoom"], 15, 7, 19, 12], "text-allow-overlap":true, "text-ignore-placement":true });
+      l.paint = { "text-color":"#26303b" }; }
+    if(i.id === "bus"){ Object.assign(l.layout, { "text-field":["get", "t"], "text-font":font, "text-size":11, "text-anchor":"top", "text-offset":[0, 1.1], "text-optional":true });
+      l.paint = Object.assign({ "text-halo-width":1.5 }, labelInk()); }
+    return l;
+  });
+}
+/* Fenster "Ebenen": Tabelle aller Informationen mit Schalter */
+let infosRefresh = ()=>{};
+function modalInfos(){
+  const body = el("div");
+  body.appendChild(el("p", "infohint", "Wähle, was die Karte zeigt. Die Auswahl bleibt in diesem Gerät gespeichert. Die meisten Zeichen erscheinen erst, wenn du nah heranzoomst."));
+  const st = el("p", "infohint"); st.id = "infoState"; body.appendChild(st);
+  const tbl = el("table", "infotbl"), tb = el("tbody");
+  let grp = "";
+  INFOS.forEach(i=>{
+    if(i.g !== grp){ grp = i.g; const r = el("tr", "grp"); const th = el("th", "", grp); th.colSpan = 2; r.appendChild(th); tb.appendChild(r); }
+    const r = el("tr"), c1 = el("td"), c2 = el("td", "sw");
+    const lab = el("label"); lab.htmlFor = "info-" + i.id;
+    lab.appendChild(el("strong", "", i.t));
+    if(i.d) lab.appendChild(el("span", "idesc", i.d));
+    c1.appendChild(lab);
+    const cb = input("checkbox", "", "info-" + i.id); cb.checked = !!infoOn[i.id];
+    cb.onchange = ()=>setInfo(i.id, cb.checked);
+    c2.appendChild(cb); r.appendChild(c1); r.appendChild(c2); tb.appendChild(r);
+  });
+  tbl.appendChild(tb); body.appendChild(tbl);
+  const row = el("div", "inforow");
+  const all = el("button", "", "Alle ein"); all.type = "button"; all.id = "infoAll";
+  const none = el("button", "", "Alle aus"); none.type = "button"; none.id = "infoNone";
+  const setAll = v => { INFOS.forEach(i => { infoOn[i.id] = v; const c = $("info-" + i.id); if(c) c.checked = v; }); setInfo(INFOS[0].id, v); };
+  all.onclick = ()=>setAll(true); none.onclick = ()=>setAll(false);
+  row.appendChild(all); row.appendChild(none); body.appendChild(row);
+  body.appendChild(el("p", "infohint", "Quellen: © OpenStreetMap-Mitwirkende (Strassen, Zeichen), © swisstopo und Kantone (Grundstücke, Luftbild, Landeskarte). Die Angaben können unvollständig oder veraltet sein und ersetzen keine Signalisation vor Ort und keinen Werkleitungsplan."));
+  infosRefresh = ()=>{
+    const s = $("infoState"); if(!s){ infosRefresh = ()=>{}; return; }
+    s.textContent = !osmWanted() ? "" : !lmap || !mapReady ? "" : lmap.getZoom() < 15 ? "Zeichen aus OpenStreetMap: näher heranzoomen, dann werden sie geladen."
+      : "Zeichen aus OpenStreetMap: " + (osmState || "bereit") + (osmFeat.length ? " (" + osmFeat.length + " Punkte)" : "") + ".";
+  };
+  openModal("Ebenen der Karte", body);
+  infosRefresh();
+}
+
+// Pfeil in Fahrtrichtung (zeigt nach rechts, MapLibre dreht ihn entlang der Strasse)
+function arrowIconUrl(fill, edge){
+  const svg = sv("svg", { xmlns:SVGNS, width:40, height:40, viewBox:"0 0 40 40" });
+  svg.appendChild(sv("path", { d:"M5 16 H21 V8 L36 20 L21 32 V24 H5 Z", fill:fill, stroke:edge, "stroke-width":2.5, "stroke-linejoin":"round" }));
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}
+/* Fahrtrichtungen auf den Strassen der Grundkarte (Daten: OpenStreetMap, Feld oneway). Einbahnstrassen: Pfeile in der Mitte.
+   Übrige Strassen: nah je ein Pfeil pro Richtung, rechts von der Mitte (Rechtsverkehr), wie in einer Navigationskarte.
+   Abbiegespuren stehen nicht in den Daten. src/srcLayer als Parameter, damit sich die Ebenen einzeln prüfen lassen. */
+function roadDirLayers(src, srcLayer){
+  const one = ["match", ["coalesce", ["get", "oneway"], 0], [1, -1], true, false];
+  const cls = ["match", ["get", "class"], ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service"], true, false];
+  const two = ["match", ["get", "class"], ["trunk", "primary", "secondary", "tertiary", "minor"], true, false];
+  const lane = ["interpolate", ["exponential", 2], ["zoom"], 16.5, ["literal", [0, 5]], 20, ["literal", [0, 56]]];   // etwa 1.5 m neben der Mitte
+  const base = (id, minzoom, filter, layout) => {
+    const l = { id, type:"symbol", source:src, minzoom, filter,
+      layout:Object.assign({ "symbol-placement":"line", "symbol-spacing":["interpolate", ["linear"], ["zoom"], 15, 90, 19, 220],
+        "icon-image":"pfeil", "icon-rotation-alignment":"map", "icon-pitch-alignment":"map", "icon-allow-overlap":true, "icon-ignore-placement":true,
+        "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.6, 19, 1.1] }, layout),
+      paint:{ "icon-opacity":0.85 } };
+    if(srcLayer) l["source-layer"] = srcLayer;
+    return l;
+  };
+  return [
+    base("road-dir-one", 15, ["all", cls, one], { "icon-rotate":["case", ["==", ["get", "oneway"], -1], 180, 0] }),
+    base("road-dir-hin", 16.5, ["all", two, ["!", one]], { "icon-offset":lane }),
+    base("road-dir-her", 16.5, ["all", two, ["!", one]], { "icon-offset":lane, "icon-rotate":180 })
+  ];
+}
+function addMapImage(id, url, size){
+  return new Promise(res=>{
+    const img = new Image(size, size);
+    img.onload = ()=>{ try{ if(lmap && !lmap.hasImage(id)) lmap.addImage(id, img, { pixelRatio:2 }); }catch(e){} res(); };
+    img.onerror = ()=>res();
+    img.src = url;
+  });
+}
+// Schraffur für Rasen- und Pflanzflächen (damit sie nicht wie eine grüne Statusfläche aussieht)
+function addHatch(){
+  const n = 16, data = new Uint8Array(n * n * 4);
+  for(let y = 0; y < n; y++) for(let x = 0; x < n; x++){
+    const on = (x + y) % 8 < 2, i = (y * n + x) * 4;
+    data[i] = 0x8a; data[i+1] = 0xa0; data[i+2] = 0x5a; data[i+3] = on ? 200 : 40;
+  }
+  try{ if(!lmap.hasImage("hatch-rasen")) lmap.addImage("hatch-rasen", { width:n, height:n, data }, { pixelRatio:2 }); }catch(e){}
+}
+
+// Schrift auf der Karte: auf heller Karte dunkel mit weissem Rand, sonst weiss mit dunklem Rand
+const labelInk = () => mapTheme === "hell" || mapTheme === "landeskarte" ? { "text-color":"#1f2328", "text-halo-color":"#ffffff" } : { "text-color":"#ffffff", "text-halo-color":"#0f1419" };
+function addMapLayers(){
+  const style = lmap.getStyle() || {};
+  /* Reihenfolge wichtig für das Gelände (3D): Flächen und Linien liegen alle zusammen direkt unter der ersten Schrift
+     der Grundkarte. Mit Gelände werden sie als ein Block auf das Gelände gelegt. Liegen sie verstreut zwischen Schriften
+     und 3D-Ebenen, braucht MapLibre viele Zwischenbilder und lässt bei nahem Zoom Ebenen einfach weg. */
+  const firstSym = (style.layers || []).find(l => l.type === "symbol");
+  const under = firstSym ? firstSym.id : undefined;
+  const DRAPE = { fill:1, line:1, raster:1, hillshade:1, background:1 };
+  const add = def => DRAPE[def.type] && under ? lmap.addLayer(def, under) : lmap.addLayer(def);
+  const vec = Object.keys(style.sources || {}).find(k => style.sources[k].type === "vector");
+  const sym = (style.layers || []).find(l => l.type === "symbol" && l.layout && l.layout["text-font"]);
+  const font = sym ? sym.layout["text-font"] : ["Noto Sans Regular"];
+  // 3D-Häuser aus den Kartendaten (OpenStreetMap-Höhen), erst ab Strassen-Zoom, damit es flüssig bleibt
+  if(vec && !rasterTheme()){
+    add({ id:"bauten", type:"fill-extrusion", source:vec, "source-layer":"building", minzoom:14,
+      filter:["!=", ["get", "hide_3d"], true],
+      paint:{
+        "fill-extrusion-color":mapTheme === "dunkel" ? "#3b4654" : "#d4d8de",
+        "fill-extrusion-height":["interpolate", ["linear"], ["zoom"], 14, 0, 14.6, ["coalesce", ["get", "render_height"], 8]],
+        "fill-extrusion-base":["coalesce", ["get", "render_min_height"], 0],
+        "fill-extrusion-opacity":0.85
+      } });
+  }
+  addMapImage("baum", treeIconUrl(), 48);
+  addMapImage("pfeil", mapTheme === "hell" || mapTheme === "landeskarte" ? arrowIconUrl("#5b6672", "#ffffff") : arrowIconUrl("#f2f4f6", "#1b232c"), 40);
+  addMapImage("pfeil-ern", arrowIconUrl("#ffffff", "#7a1414"), 40);
+  if(vec) roadDirLayers(vec, "transportation").forEach(add);
+  OSM_ICONS.forEach(k => addMapImage("osm-" + k, osmIconUrl(k), 44));
+  lmap.addSource("parzellen", { type:"raster", tiles:[PARCEL_TILES], tileSize:256, minzoom:14, maxzoom:19, attribution:"© swisstopo, Kantone" });
+  add({ id:"parzellen", type:"raster", source:"parzellen", minzoom:15, layout:{ visibility:infoOn.parzellen ? "visible" : "none" }, paint:{ "raster-opacity":0.7 } });
+  lmap.addSource("osm", { type:"geojson", data:{ type:"FeatureCollection", features:osmFeat } });
+  osmLayers(font).forEach(add);
+  MACH_KINDS.forEach(k => ["running", "waiting", "broken", "off"].forEach(st => addMapImage("mi-" + k + "-" + st, machIconUrl(k, st), 64)));
+  const g = siteGeo();
+  lmap.addSource("site-areas", { type:"geojson", data:g.areas });
+  lmap.addSource("site-pts", { type:"geojson", data:g.pts });
+  lmap.addSource("site-edge", { type:"geojson", data:g.edge });
+  const op = (on, off) => ["case", ["get", "dim"], off, on];
+  add({ id:"site-fill", type:"fill", source:"site-areas", minzoom:13,
+    paint:{ "fill-color":["get", "color"],
+            "fill-opacity":["interpolate", ["linear"], ["zoom"], 13, op(0.35, 0.08), 17, op(0.2, 0.06), 19, op(0.13, 0.05)] } });   // nah heller, damit Maschinen und Zeichnungen gut sichtbar bleiben
+  // Zeichnungen (unter dem Rand der Baustelle)
+  addHatch();
+  lmap.addSource("drawings", { type:"geojson", data:drawingGeo() });
+  const dop = (on) => ["case", ["get", "dim"], 0.2, on];
+  add({ id:"dr-belag", type:"fill", source:"drawings", filter:["==", ["get", "kind"], "belag"],
+    paint:{ "fill-color":["get", "color"], "fill-opacity":dop(0.3) } });
+  add({ id:"dr-rasen", type:"fill", source:"drawings", filter:["==", ["get", "kind"], "rasen"],
+    paint:{ "fill-pattern":"hatch-rasen", "fill-opacity":dop(1) } });
+  add({ id:"dr-area-line", type:"line", source:"drawings", filter:["==", ["geometry-type"], "Polygon"],
+    paint:{ "line-color":["get", "color"], "line-width":1.5, "line-opacity":dop(0.9) } });
+  add({ id:"dr-strasse", type:"line", source:"drawings", filter:["==", ["get", "kind"], "strasse"],
+    layout:{ "line-cap":"round", "line-join":"round" },
+    paint:{ "line-color":["get", "color"], "line-opacity":dop(0.95),
+            "line-width":["interpolate", ["exponential", 2], ["zoom"], 14, 1.5, 20, 90] } });     // etwa 6 m breit
+  // Strasse erneuern: rot-weiss gestreift wie ein Absperrband (nicht blinkend, nicht mit "defekt" zu verwechseln).
+  // Ganze Strasse etwa 6 m breit, eine Seite halb so breit und zur Seite versetzt.
+  const fullW = ["interpolate", ["exponential", 2], ["zoom"], 14, 1.6, 20, 95];
+  const halfW = ["interpolate", ["exponential", 2], ["zoom"], 14, 0.8, 20, 48];
+  const halfOff = ["interpolate", ["exponential", 2], ["zoom"], 14, ["*", ["get", "off"], 0.4], 20, ["*", ["get", "off"], 24]];
+  const ern = ["==", ["get", "kind"], "erneuern"];
+  add({ id:"dr-ern-full", type:"line", source:"drawings", filter:["all", ern, ["==", ["get", "w"], 1]],
+    paint:{ "line-color":"#d93a3a", "line-width":fullW, "line-opacity":dop(0.95) } });
+  add({ id:"dr-ern-full-w", type:"line", source:"drawings", filter:["all", ern, ["==", ["get", "w"], 1]],
+    paint:{ "line-color":"#ffffff", "line-width":fullW, "line-dasharray":[1, 1], "line-opacity":dop(0.9) } });
+  add({ id:"dr-ern-half", type:"line", source:"drawings", filter:["all", ern, ["<", ["get", "w"], 1]],
+    paint:{ "line-color":"#d93a3a", "line-width":halfW, "line-offset":halfOff, "line-opacity":dop(0.95) } });
+  add({ id:"dr-ern-half-w", type:"line", source:"drawings", filter:["all", ern, ["<", ["get", "w"], 1]],
+    paint:{ "line-color":"#ffffff", "line-width":halfW, "line-offset":halfOff, "line-dasharray":[1, 1], "line-opacity":dop(0.9) } });
+  // Nur eine Fahrtrichtung: weisse Pfeile auf dem Band zeigen, welche Richtung betroffen ist
+  add({ id:"dr-ern-dir", type:"symbol", source:"drawings", minzoom:15, filter:["all", ern, ["<", ["get", "w"], 1]],
+    layout:{ "symbol-placement":"line", "symbol-spacing":["interpolate", ["linear"], ["zoom"], 15, 70, 19, 170], "icon-image":"pfeil-ern",
+             "icon-rotation-alignment":"map", "icon-pitch-alignment":"map", "icon-allow-overlap":true, "icon-ignore-placement":true,
+             "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.55, 19, 1],
+             "icon-rotate":["case", ["==", ["get", "off"], -1], 180, 0],
+             "icon-offset":["interpolate", ["exponential", 2], ["zoom"], 14, ["literal", [0, 0.8]], 20, ["literal", [0, 48]]] },
+    paint:{ "icon-opacity":dop(1) } });
+  // Gezeichnete Strasse mit Fahrtrichtung (Einbahn): Pfeile in der Mitte
+  add({ id:"dr-dir", type:"symbol", source:"drawings", minzoom:14.5, filter:["all", ["!=", ["get", "dir"], 0], ["==", ["get", "w"], 1]],
+    layout:{ "symbol-placement":"line", "symbol-spacing":["interpolate", ["linear"], ["zoom"], 15, 70, 19, 170], "icon-image":["case", ern, "pfeil-ern", "pfeil"],
+             "icon-rotation-alignment":"map", "icon-pitch-alignment":"map", "icon-allow-overlap":true, "icon-ignore-placement":true,
+             "icon-size":["interpolate", ["linear"], ["zoom"], 15, 0.6, 19, 1.1], "icon-rotate":["case", ["==", ["get", "dir"], -1], 180, 0] },
+    paint:{ "icon-opacity":dop(1) } });
+  add({ id:"dr-line", type:"line", source:"drawings", filter:["==", ["get", "kind"], "hecke"],
+    layout:{ "line-cap":"round", "line-join":"round" },
+    paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":["interpolate", ["linear"], ["zoom"], 14, 2, 19, 7] } });
+  add({ id:"dr-leitung", type:"line", source:"drawings",
+    filter:["match", ["get", "kind"], ["wasser", "abwasser", "gas", "strom", "kabel"], true, false],
+    layout:{ "line-join":"round" },
+    paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":3, "line-dasharray":[2, 1.2] } });
+  add({ id:"site-line", type:"line", source:"site-areas", minzoom:13,
+    paint:{ "line-color":["case", ["get", "sel"], cssVar("--sel"), ["get", "color"]],
+            "line-width":["case", ["get", "sel"], 5, 3], "line-opacity":op(1, 0.25) } });
+  // Bäume, Beschriftung der Zeichnungen, Maschinen
+  add({ id:"dr-tree", type:"symbol", source:"drawings", filter:["==", ["get", "kind"], "baum"], minzoom:14,
+    layout:{ "icon-image":"baum", "icon-allow-overlap":true, "icon-size":["interpolate", ["linear"], ["zoom"], 14, 0.5, 18, 1.4] },
+    paint:{ "icon-opacity":dop(1) } });
+  const labPaint = Object.assign({ "text-halo-width":1.5, "text-opacity":dop(1) }, labelInk());
+  add({ id:"dr-label", type:"symbol", source:"drawings", minzoom:15.5,
+    filter:["==", ["geometry-type"], "LineString"],
+    layout:{ "text-field":["get", "text"], "text-font":font, "text-size":11, "symbol-placement":"line", "text-max-angle":40 },
+    paint:labPaint });
+  add({ id:"dr-label-area", type:"symbol", source:"drawings", minzoom:15.5,
+    filter:["==", ["geometry-type"], "Polygon"],
+    layout:{ "text-field":["get", "text"], "text-font":font, "text-size":11 },
+    paint:labPaint });
+  const mpos = machinePositions();
+  lmap.addSource("machines", { type:"geojson", data:machineGeo(mpos) });
+  lmap.addSource("machines3d", { type:"geojson", data:mach3dGeo(mpos) });
+  // Nah: Maschinen als 3D-Modelle in echter Grösse, Ring am Boden in der Statusfarbe, Name darüber
+  add({ id:"mach-ring", type:"line", source:"machines3d", minzoom:16.5, filter:["==", ["get", "ring"], true],
+    paint:{ "line-color":["get", "color"], "line-width":["interpolate", ["linear"], ["zoom"], 16.5, 2, 20, 6], "line-opacity":["case", ["get", "dim"], 0.3, 1] } });
+  add({ id:"mach-3d", type:"fill-extrusion", source:"machines3d", minzoom:16.5, filter:["==", ["get", "part"], true],
+    paint:{ "fill-extrusion-color":["get", "color"], "fill-extrusion-base":["get", "base"], "fill-extrusion-height":["get", "top"], "fill-extrusion-opacity":1 } });
+  /* Schrift über dem Modell: Abstand in Schrifthöhen = Meter (lift) mal Pixel pro Meter. Gerechnet für die Mitte jeder Zoomstufe,
+     weil MapLibre den Abstand nur je ganze Zoomstufe neu setzt. Defekte zuerst, damit ihre Schrift bei Platzmangel bleibt. */
+  add({ id:"mach-label", type:"symbol", source:"machines", minzoom:17.5,
+    layout:{ "text-field":["get", "label"], "text-font":font, "text-size":12, "text-anchor":"bottom",
+             "text-radial-offset":["interpolate", ["exponential", 2], ["zoom"], 17, ["*", ["get", "lift"], 0.29], 20, ["*", ["get", "lift"], 2.33]],
+             "symbol-sort-key":["-", 3, ["get", "rank"]] },
+    paint:Object.assign({ "text-halo-width":1.8, "text-opacity":["case", ["get", "dim"], 0.35, 1] }, labelInk()) });
+  // Weiter weg: Bild je Art und Status (die Modelle wären nur ein paar Pixel gross). Defekte liegen obenauf.
+  add({ id:"mach-icon", type:"symbol", source:"machines", minzoom:14.5, maxzoom:17.5,
+    layout:{ "icon-image":["get", "img"], "icon-allow-overlap":true, "icon-ignore-placement":true,
+             "icon-size":["interpolate", ["linear"], ["zoom"], 14.5, 0.6, 16.5, 0.85, 17.5, 1],
+             "symbol-sort-key":["get", "rank"] },
+    paint:{ "icon-opacity":["case", ["get", "dim"], 0.25, 1] } });
+  add({ id:"mach-icon-text", type:"symbol", source:"machines", minzoom:15.5, maxzoom:17.5,
+    layout:{ "text-field":["get", "label"], "text-font":font, "text-size":11, "text-anchor":"top",
+             "text-offset":["interpolate", ["linear"], ["zoom"], 15.5, ["literal", [0, 1.1]], 17.5, ["literal", [0, 1.5]]],
+             "symbol-sort-key":["-", 3, ["get", "rank"]] },
+    paint:Object.assign({ "text-halo-width":1.5, "text-opacity":["case", ["get", "dim"], 0.3, 1] }, labelInk()) });
+  // Vorschau beim Zeichnen (ganz oben)
+  lmap.addSource("draw-preview", { type:"geojson", data:previewGeo() });
+  add({ id:"dp-fill", type:"fill", source:"draw-preview", filter:["==", ["geometry-type"], "Polygon"],
+    paint:{ "fill-color":cssVar("--sel"), "fill-opacity":0.2 } });
+  add({ id:"dp-band", type:"line", source:"draw-preview", filter:["all", ["==", ["geometry-type"], "LineString"], ["==", ["get", "band"], true]],
+    paint:{ "line-color":"#d93a3a", "line-opacity":0.55,
+            "line-width":["interpolate", ["exponential", 2], ["zoom"], 14, ["*", ["get", "w"], 1.6], 20, ["*", ["get", "w"], 95]],
+            "line-offset":halfOff } });
+  add({ id:"dp-line", type:"line", source:"draw-preview", filter:["==", ["geometry-type"], "LineString"],
+    paint:{ "line-color":cssVar("--sel"), "line-width":3, "line-dasharray":[1.5, 1] } });
+  add({ id:"dp-pts", type:"circle", source:"draw-preview", filter:["==", ["geometry-type"], "Point"],
+    paint:{ "circle-radius":["case", ["==", ["get", "sel"], true], 11, ["==", ["get", "tap"], true], 7, 6], "circle-color":["case", ["any", ["==", ["get", "tap"], true], ["==", ["get", "sel"], true]], cssVar("--sel"), "#ffffff"],
+            "circle-stroke-color":["case", ["==", ["get", "tap"], true], "#ffffff", cssVar("--sel")], "circle-stroke-width":3 } });
+  add({ id:"site-dot", type:"circle", source:"site-pts", maxzoom:13.5,
+    paint:{ "circle-radius":["case", ["get", "sel"], 9, 7], "circle-color":["get", "color"],
+            "circle-stroke-width":["case", ["get", "sel"], 3, 1.5],
+            "circle-stroke-color":["case", ["get", "sel"], cssVar("--sel"), "#0f1419"],
+            "circle-opacity":op(1, 0.25), "circle-stroke-opacity":op(1, 0.25) } });
+  const siteText = { "text-font":font, "text-size":12, "text-max-width":16,
+             "symbol-sort-key":["case", ["get", "sel"], 0, ["==", ["get", "status"], "broken"], 1, 2] };
+  const sitePaint = Object.assign({ "text-halo-width":1.6, "text-opacity":op(1, 0.35) }, labelInk());
+  add({ id:"site-label", type:"symbol", source:"site-pts", minzoom:11, maxzoom:16.5,
+    layout:Object.assign({ "text-field":["step", ["zoom"], ["get", "label"], 13.5, ["concat", ["get", "label"], "\n", ["get", "sub"]]],
+             "text-offset":[0, 1.3], "text-anchor":"top" }, siteText), paint:sitePaint });
+  // Nah: Name und Zustand oben am Rand der Baustelle, nicht mitten zwischen den Maschinen
+  add({ id:"site-label-edge", type:"symbol", source:"site-edge", minzoom:16.5,
+    layout:Object.assign({ "text-field":["concat", ["get", "label"], "\n", ["get", "sub"]], "text-anchor":"bottom" }, siteText), paint:sitePaint });
+  SITE_LAYERS.forEach(id=>{
+    lmap.on("mouseenter", id, ()=>{ lmap.getCanvas().style.cursor = "pointer"; });
+    lmap.on("mouseleave", id, ()=>{ lmap.getCanvas().style.cursor = ""; });
+  });
+  // Störung: rot blinkend wie überall sonst (nur der Rand, nur solange eine Baustelle gestört ist)
+  blinkTimer = setInterval(()=>{
+    if(!lmap || !mapReady || !lmap.getLayer("site-line")) return;
+    const any = sites.some(x => siteStatus(x) === "broken");
+    blinkOn = any ? !blinkOn : true;
+    const v = blinkOn ? 1 : 0.15;
+    lmap.setPaintProperty("site-line", "line-opacity", ["case", ["get", "dim"], 0.25, ["==", ["get", "status"], "broken"], v, 1]);
+    lmap.setPaintProperty("site-dot", "circle-opacity", ["case", ["get", "dim"], 0.25, ["==", ["get", "status"], "broken"], v, 1]);
+    if(lmap.getLayer("mach-icon")) lmap.setPaintProperty("mach-icon", "icon-opacity", ["case", ["get", "dim"], 0.25, ["==", ["get", "status"], "broken"], v, 1]);
+    if(lmap.getLayer("mach-ring")) lmap.setPaintProperty("mach-ring", "line-opacity", ["case", ["get", "dim"], 0.3, ["==", ["get", "status"], "broken"], v, 1]);
+  }, 700);
+}
+
+async function initRealMap(cam){
+  if(MODE !== "3d" || lmap) return;
+  if(!(await loadMapLibre())) return;                    // ohne Internet bleibt die Skizze
+  if(MODE !== "3d" || lmap) return;                      // inzwischen umgestellt
+  try{
+    $("map").classList.add("real");
+    lmap = new maplibregl.Map({
+      container:"lmap", style:MAP_STYLE, center:cam ? cam.center : [8.85, 47.235], zoom:cam ? cam.zoom : 11.5,
+      pitch:cam ? cam.pitch : 55, bearing:cam ? cam.bearing : -15,
+      maxPitch:70, maxZoom:20, attributionControl:{ compact:true }
+    });
+    lmap.addControl(new maplibregl.NavigationControl({ visualizePitch:true }), "top-right");
+    lmap.on("load", ()=>{
+      if(!lmap) return;
+      lmap.addSource("dem", { type:"raster-dem", tiles:[DEM_TILES], encoding:"terrarium", tileSize:256, maxzoom:15,
+        attribution:"Höhen © Mapzen" });
+      lmap.addSource("dem-hs", { type:"raster-dem", tiles:[DEM_TILES], encoding:"terrarium", tileSize:256, maxzoom:15 });   // eigene Quelle fürs Relief (bessere Darstellung)
+      const first = lmap.getStyle().layers.find(l => l.type === "symbol");
+      if(!rasterTheme()) lmap.addLayer({ id:"relief", type:"hillshade", source:"dem-hs",
+        paint:mapTheme === "dunkel" ? { "hillshade-exaggeration":0.6, "hillshade-shadow-color":"#05080b", "hillshade-highlight-color":"#2a3542" }
+                                     : { "hillshade-exaggeration":0.35, "hillshade-shadow-color":"#6b7380", "hillshade-highlight-color":"#ffffff" } }, first ? first.id : undefined);
+      styleBasemap();
+      addMapLayers();
+      mapReady = true;
+      set3D(cam ? cam.pitch > 0 : true, !!cam);
+      applyInfos();
+      lmap.on("idle", settleTerrain);
+      lmap.on("moveend", settleSoon);
+      lmap.on("moveend", ()=>{ clearTimeout(osmTimer); osmTimer = setTimeout(osmLoad, 600); infosRefresh(); });
+      lmap.on("sourcedata", e=>{ if(e && e.sourceId === "dem" && e.tile) settleSoon(); });   // Höhendaten neu da
+      lmap.on("movestart", e=>{ if(e && e.originalEvent) flySeq++; });                       // Finger oder Maus: keine Nachfahrt
+      if(!cam) showOverview(0);
+      render();
+    });
+    lmap.on("click", e=>{
+      if(pickCb){
+        const cb = pickCb; pickCb = null;
+        $("map").classList.remove("picking"); $("pickBar").hidden = true;
+        cb(e.lngLat.lat, e.lngLat.lng);
+        return;
+      }
+      if(drawState){ drawTap([e.lngLat.lng, e.lngLat.lat]); return; }
+      if(!mapReady || !e.point) return;
+      const f = lmap.queryRenderedFeatures(e.point, { layers:SITE_LAYERS.filter(id => lmap.getLayer(id)) });
+      if(!f.length) return;
+      const pr = f[0].properties || {};
+      const mid = pr.mid || (f[0].layer && /^mach-/.test(f[0].layer.id) ? pr.id : null) || (pr.img ? pr.id : null);
+      const m = mid ? machines.find(x => String(x.id) === String(mid)) : null;
+      selectSite(pr.site || pr.id);
+      if(m){ showMachinePopup(m); hlMachine = String(m.id); render(); setTimeout(()=>{ if(hlMachine === String(m.id)){ hlMachine = null; softRender(); } }, 4000); }
+    });
+    // Wenn der Kartenstil nicht lädt (kein Internet, gesperrt), zurück zur Skizze
+    lmap.on("error", e=>{
+      if(!mapReady && !(e && (e.sourceId || e.tile))) setTimeout(fallbackToSketch, 0);
+    });
+    setTimeout(()=>{ if(lmap && !mapReady) fallbackToSketch(); }, 10000);
+  }catch(e){
+    fallbackToSketch();
+  }
+}
+
+function set3D(on, keepView){
+  is3D = on;
+  const b = $("btn3d");
+  if(b) b.classList.toggle("active", on);
+  if(!lmap || !mapReady) return;
+  lmap.setTerrain(on ? { source:"dem", exaggeration:1.4 } : null);
+  if(!keepView) lmap.easeTo({ pitch:on ? 55 : 0, bearing:on ? -15 : 0, duration:800 });   // nach "Kartenart" bleibt der Blickwinkel
+}
+/* Gelände (MapLibre 4.7.1): Nach Kamerafahrten aus dem Code (Baustelle, Maschine, Übersicht) bleibt die Höhe der Kartenmitte
+   auf dem alten Wert stehen, oft 0 m, weil die Höhendaten noch nicht da waren. Eine Fahrt nah heran (Zoom 19) endet dann
+   unter dem Gelände: MapLibre hebt die Kamera auf den Boden, der Blick wird flach und die Karte leer. Darum die Höhe vor jeder
+   Fahrt und nach dem Laden nachführen. Die Kamera bleibt dabei, wo sie ist (gleiches Bild), nur die Mitte liegt danach richtig
+   auf dem Gelände. freezeElevation ist eine Option von MapLibre selbst (so beenden die Finger-Gesten ihre Bewegung). */
+function settleTerrain(){
+  if(!lmap || !mapReady || !lmap.getTerrain() || lmap.isMoving()) return;
+  const d = lmap.queryTerrainElevation(lmap.getCenter());
+  if(d && Math.abs(d) > 3) lmap.easeTo({ center:lmap.getCenter(), duration:0, freezeElevation:true });
+}
+let settleTimer = 0;
+const settleSoon = () => { clearTimeout(settleTimer); settleTimer = setTimeout(settleTerrain, 300); };
+/* Kamerafahrt mit Gelände. MapLibre 4.7.1 rechnet das Ziel mit der Höhe der jetzigen Mitte. Liegt das Ziel höher oder tiefer,
+   landet die Kamera zu tief (bei Zoom 19 sogar im Boden) und schaut neben das Ziel. Darum Zoom und Mitte so anpassen, dass die
+   Kamera in der gewünschten Höhe über dem Ziel steht und genau auf das Ziel am Boden schaut. Ohne Höhendaten: normale Fahrt. */
+let flySeq = 0;                                                  // jede neue Fahrt oder Geste bricht die alte Nachfahrt ab
+function flyCam(center, zoom, pitch, duration){
+  if(lmap.isMoving()) lmap.stop();                             // laufende Fahrt beenden, damit die Höhe stimmt
+  settleTerrain();
+  const id = ++flySeq, o = { center, zoom, duration };
+  if(pitch != null) o.pitch = pitch;
+  let again = false;
+  if(lmap.getTerrain()){
+    const dh = lmap.queryTerrainElevation(center), base = lmap.transform ? lmap.transform.elevation : 0;
+    if(dh && Math.abs(dh) > 1 && Math.abs(dh + base) > 1){                 // Ziel hat Höhendaten und liegt anders hoch
+      const lat = center[1] * Math.PI / 180, p = (pitch == null ? lmap.getPitch() : pitch) * Math.PI / 180, b = lmap.getBearing() * Math.PI / 180;
+      const ppm = Math.pow(2, zoom) * 512 / (40075016.686 * Math.cos(lat));                                 // Pixel pro Meter beim Zielzoom
+      const h = Math.cos(p) * 0.5 * (lmap.getCanvas().clientHeight || 600) / Math.tan(0.6435 / 2) / ppm;   // Kamerahöhe über der Mitte (m)
+      const f = 1 + dh / h;
+      again = f < 0.5;                                          // Ziel viel tiefer: so tief kommt die Fahrt nicht, danach hinunter
+      o.zoom = Math.min(20, zoom - Math.log(Math.max(0.25, f)) / Math.LN2);
+      const s = dh * Math.tan(p);                                       // die gerechnete Mitte liegt um dh tiefer: so weit hinter dem Ziel
+      o.center = [center[0] + s * Math.sin(b) / (111320 * Math.cos(lat)), center[1] + s * Math.cos(b) / 110574];
+    }
+  }
+  lmap.flyTo(o);
+  if(again) lmap.once("moveend", ()=>{
+    if(id !== flySeq || !lmap) return;
+    settleTerrain();                                           // jetzt stimmt die Höhe am Ziel
+    lmap.easeTo({ center, zoom, duration:700 });
+  });
+}
+
+function showOverview(ms){
+  if(!lmap || !mapReady) return;
+  const b = new maplibregl.LngLatBounds();
+  sites.concat([DEPOT]).forEach(s => b.extend([s.lng, s.lat]));
+  settleTerrain();
+  lmap.fitBounds(b, { padding:70, maxZoom:14, pitch:is3D ? 55 : 0, bearing:is3D ? -15 : 0, duration:typeof ms === "number" ? ms : 900 });
+}
+
+// Baustellen auf der echten Karte aktualisieren (keine Kärtchen mehr, alles ist Teil der Karte)
+function syncMapSites(){
+  if(!lmap || !mapReady) return;
+  const a = lmap.getSource("site-areas"), p = lmap.getSource("site-pts");
+  if(!a || !p) return;
+  const g = siteGeo();
+  a.setData(g.areas); p.setData(g.pts);
+  const ed = lmap.getSource("site-edge"); if(ed) ed.setData(g.edge);
+  const mpos = machinePositions();
+  const ms = lmap.getSource("machines"); if(ms) ms.setData(machineGeo(mpos));
+  const m3 = lmap.getSource("machines3d"); if(m3) m3.setData(mach3dGeo(mpos));
+  if(machPopup && popupMid){                                   // offenes Fenster live nachführen
+    const m = machines.find(x => String(x.id) === popupMid), p = mpos.get(popupMid);
+    if(!m || !p) closeMachPopup(); else { machPopup.setLngLat(p.pos); if(machPopup.setDOMContent) machPopup.setDOMContent(machineInfo(m)); }
+  }
+  const dr = lmap.getSource("drawings"); if(dr) dr.setData(drawingGeo());
+}
+
+$("btn3d").onclick = ()=>set3D(!is3D);
+$("themeSel").value = mapTheme;
+$("themeSel").onchange = e => setMapTheme(e.target.value);
+$("btnOverview").onclick = ()=>showOverview();
+$("btnInfos").onclick = ()=>modalInfos();

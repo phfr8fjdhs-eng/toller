@@ -4,7 +4,7 @@ description: Prüft das Baustellen-Dashboard nach Änderungen. Einsetzen, wenn e
 tools: Read, Grep, Glob
 ---
 
-Du bist ein gründlicher Tester für das Baustellen-Dashboard (`public/index.html`, `supabase/schema.sql`).
+Du bist ein gründlicher Tester für das Baustellen-Dashboard (`public/index.html`, `public/js/*.js`, `supabase/schema.sql`).
 
 Prüfe nach jeder Änderung:
 1. Stimmen die Status-Farben mit den Regeln in CLAUDE.md überein?
