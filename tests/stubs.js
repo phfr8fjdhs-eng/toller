@@ -4,7 +4,11 @@
   const DRAW_G = { baum:"Point", pfosten:"Point",
     strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString",
     fussgaenger:"LineString", randstein:"LineString", leitplanke:"LineString",
-    bereich:"Polygon", rasen:"Polygon", belag:"Polygon", tempo30:"Polygon" };
+    bereich:"Polygon", rasen:"Polygon", belag:"Polygon", tempo30:"Polygon",
+    fernwaerme:"LineString", drainage:"LineString", meteor:"LineString", schutzrohr:"LineString", schacht:"Point" };
+  // wie drawings_leitung_check: Tiefe, Durchmesser, Material und Werk nur bei Leitungen und Schaechten
+  const LEIT_K = ["wasser", "abwasser", "gas", "strom", "kabel", "fernwaerme", "drainage", "meteor", "schutzrohr", "schacht"];
+  const leitBad = r => !LEIT_K.includes(r.kind) && ((r.tiefe != null) || (r.durchmesser != null) || !!r.material || !!r.werk);
   // ---- Audio: die Seite darf nie einen Ton erzeugen (es gibt keinen Alarmton)
   window.__audio = 0;
   window.AudioContext = window.webkitAudioContext = function(){ window.__audio++; };
@@ -208,6 +212,7 @@
             row.author = me().name; row.created_by = me().id;
             const ok = DRAW_G[row.kind];
             if(!row.geom || row.geom.type !== ok) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
+            if(leitBad(row)) return { data:null, error:{ message:"new row violates check constraint drawings_leitung_check" } };
           }
           made.push(row);
         }
@@ -221,8 +226,9 @@
           if(db.noAttrCol) return { data:null, error:{ message:"permission denied for table drawings" } };
           rows = rows.filter(r => admin() || r.created_by === (me() || {}).id);
           const okT = DRAW_G;
-          for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } }; }
-          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz", "breite", "querschnitt"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
+          for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
+            if(leitBad(Object.assign({}, r, this.row))) return { data:null, error:{ message:"new row violates check constraint drawings_leitung_check" } }; }
+          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz", "breite", "querschnitt", "tiefe", "durchmesser", "material", "werk"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
           this.row = keep;
         }
         rows.forEach(r => { const old = Object.assign({}, r); Object.assign(r, this.row); if(this.t === "machines"){ stamp(r, old); track(r, old, "update"); } emit(this.t, "UPDATE", r, old); });

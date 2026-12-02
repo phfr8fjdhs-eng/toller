@@ -932,6 +932,25 @@ with sync_playwright() as p:
     check("Alte DB: Bearbeiten ohne Breite geht weiter", ob.evaluate("window.__db.drawings[0].notiz") == "Belag" and ob.locator("#modal").count() == 0)
     ob.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); ob.click("#qs-rechts-add"); ob.click("#edSave"); ob.wait_for_timeout(300)
     check("Alte DB: Querschnitt ohne Spalte -> Hinweis zum Datenbank-Update", "Datenbank-Update" in ob.inner_text("#toast") and ob.locator("#modal").count() == 1)
+    lv = new_page(b, True); lv.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}};")
+    lv.goto(URL + "?modus=3d"); lv.wait_for_timeout(800)
+    lv.click("#drawBtn"); lv.click("#drawLeitBox summary"); lv.fill("#drawTiefe", "1.5"); lv.fill("#drawDurchmesser", "125"); lv.fill("#drawMaterial", "PE"); lv.click("#dk-meteor")
+    lv.evaluate("__mapClick(47.23, 8.83)"); lv.evaluate("__mapClick(47.231, 8.831)"); lv.click("#drawDone"); lv.wait_for_timeout(300)
+    dr = lv.evaluate("window.__db.drawings")
+    check("Live Leitung: Meteorwasser mit Tiefe, Durchmesser, Material in der Datenbank", len(dr) == 1 and dr[0]["kind"] == "meteor" and dr[0]["tiefe"] == 1.5 and dr[0]["durchmesser"] == 125 and dr[0]["material"] == "PE", str(dr))
+    lv.locator("#detail .drow", has_text="Meteorwasser").locator("button", has_text="Bearbeiten").click(); lv.fill("#edTiefe", "1.8"); lv.click("#edSave"); lv.wait_for_timeout(300)
+    check("Live Leitung: Tiefe bearbeitet", lv.evaluate("window.__db.drawings[0].tiefe") == 1.8 and lv.locator("#modal").count() == 0)
+    lv.evaluate("window.__db.drawings.push({id:'x9', site_id:'a', kind:'hecke', geom:{type:'LineString',coordinates:[[8.83,47.23],[8.831,47.231]]}, label:'', created_by:'u1', author:'Chef', created_at:new Date().toISOString()}); loadAll()"); lv.wait_for_timeout(400)
+    lv.evaluate("updateDrawingRow(drawings.find(d => d.id === 'x9'), { tiefe:2 })"); lv.wait_for_timeout(300)
+    check("Live Leitung: Tiefe an einer Hecke gibt es nicht (Seite schickt nichts Falsches)", lv.evaluate("window.__db.drawings.find(d => d.id === 'x9').tiefe") in (None, ))
+    ol = new_page(b, True); ol.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noDrawCols=['tiefe','durchmesser','material','werk'];")
+    ol.goto(URL + "?modus=3d"); ol.wait_for_timeout(800)
+    ol.click("#drawBtn"); ol.click("#drawLeitBox summary"); ol.fill("#drawTiefe", "1"); ol.click("#dk-wasser"); ol.evaluate("__mapClick(47.23, 8.83)"); ol.evaluate("__mapClick(47.231, 8.831)"); ol.click("#drawDone"); ol.wait_for_timeout(300)
+    check("Alte DB: Leitung mit Tiefe ohne Spalte -> Hinweis, nichts gespeichert", "Datenbank-Update" in ol.inner_text("#toast") and len(ol.evaluate("window.__db.drawings")) == 0)
+    ol.click("#drawCancel"); ol.click("#drawBtn"); ol.click("#dk-wasser"); ol.evaluate("__mapClick(47.23, 8.83)"); ol.evaluate("__mapClick(47.231, 8.831)"); ol.click("#drawDone"); ol.wait_for_timeout(300)
+    check("Alte DB: Leitung ohne Tiefe wird gespeichert, Bearbeiten geht weiter", len(ol.evaluate("window.__db.drawings")) == 1)
+    ol.locator("#detail .drow", has_text="Wasserleitung").locator("button", has_text="Bearbeiten").click(); ol.fill("#edNotiz", "alt"); ol.click("#edSave"); ol.wait_for_timeout(300)
+    check("Alte DB: Notiz einer Leitung ohne die neuen Spalten aendern", ol.evaluate("window.__db.drawings[0].notiz") == "alt" and ol.locator("#modal").count() == 0, ol.inner_text("#toast"))
     pv = new_page(b, True); pv.add_init_script(SEED); pv.goto(URL + "?modus=leicht"); pv.wait_for_timeout(600)
     check("Passwort: im Login steht 'Passwort vergessen?' (grosser Knopf)", pv.locator("#forgotBtn").is_visible() and pv.evaluate("document.querySelector('#forgotBtn').getBoundingClientRect().height") >= 40)
     pv.fill("#aMail", "chef@firma.test"); pv.click("#forgotBtn")
@@ -1508,8 +1527,105 @@ with sync_playwright() as p:
     z.evaluate("([id]) => deleteDrawing(drawings.find(d => d.id === id))", [pf["id"]]); z.wait_for_timeout(100)
     check("Ausstattung 3D: geloeschter Pfosten verschwindet aus dem 3D-Bild", len(z.evaluate("__mapData['draw-3d'].features")) == n3 - 3)
 
+    # ---- Leitungen: Tiefe, Durchmesser, Material, Werk, neue Arten, Import
+    print("=== LEITUNGEN ===")
+    z.click("#drawBtn"); z.wait_for_timeout(50)
+    check("Leitungen: neue Arten zur Auswahl (Fernwaerme, Drainage, Meteorwasser, Schutzrohr, Schacht)", all(z.locator("#dk-" + k).count() == 1 for k in ["fernwaerme", "drainage", "meteor", "schutzrohr", "schacht"]))
+    z.click("#drawLeitBox summary"); z.fill("#drawTiefe", "50"); z.click("#dk-fernwaerme"); z.wait_for_timeout(50)
+    check("Leitungen: Tiefe ueber 30 m -> Hinweis, Zeichnen startet nicht", "Tiefe" in z.inner_text("#toast") and z.evaluate("drawState") is None and z.locator("#modal").count() == 1)
+    z.fill("#drawTiefe", "1.1"); z.fill("#drawDurchmesser", "200"); z.fill("#drawMaterial", "Stahl"); z.fill("#drawWerk", "Fernwärme <b>AG</b>"); z.click("#dk-fernwaerme"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.2259, 8.8205)"); z.evaluate("__mapClick(47.2259, 8.8220)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    fw = z.evaluate("drawings.filter(d => d.kind === 'fernwaerme').slice(-1)[0]")
+    check("Leitungen: Fernwaerme mit Tiefe, Durchmesser, Material und Werk gespeichert", fw and fw["tiefe"] == 1.1 and fw["durchmesser"] == 200 and fw["material"] == "Stahl" and fw["werk"] == "Fernwärme <b>AG</b>", str(fw))
+    check("Leitungen: Liste nennt Durchmesser, Tiefe, Material und Werk (nur als Text) und den Hinweis", "Fernwärme · Ø 200 mm · 1,1 m tief" in z.inner_text("#detail") and "Material: Stahl · Werk: Fernwärme <b>AG</b>" in z.inner_text("#detail")
+          and z.locator("#detail b").count() == 0 and "ersetzen keinen Werkleitungsplan" in z.inner_text("#detail"))
+    check("Leitungen: Karte beschriftet mit Durchmesser und Tiefe, neue Arten als Leitung gezeichnet", any(x["id"] == fw["id"] and "Ø 200 mm · 1,1 m tief" in x["text"] for x in z.evaluate("__mapData.drawings.features.map(f => f.properties)"))
+          and all(k in json.dumps(z.evaluate("__mapLayers['dr-leitung'].filter")) for k in ["fernwaerme", "drainage", "meteor", "schutzrohr"]))
+    z.click("#drawBtn"); z.click("#drawLeitBox summary"); z.fill("#drawTiefe", "2.8"); z.fill("#drawDurchmesser", "1000"); z.click("#dk-schacht"); z.evaluate("__mapClick(47.2258, 8.8212)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    sch = z.evaluate("drawings.filter(d => d.kind === 'schacht').slice(-1)[0]")
+    check("Leitungen: Schacht als Punkt mit Tiefe und Durchmesser, Bild auf der Karte", sch and sch["geom"]["type"] == "Point" and sch["tiefe"] == 2.8 and sch["durchmesser"] == 1000
+          and "schacht" in json.dumps(z.evaluate("__mapLayers['dr-point'].filter")) and "dk-schacht" in z.evaluate("Object.keys(__mapImages)"))
+    z.click("#ed-" + fw["id"]); z.wait_for_timeout(50)
+    check("Leitungen: Bearbeiten zeigt die Angaben", z.input_value("#edTiefe") == "1.1" and z.input_value("#edDurchmesser") == "200" and z.input_value("#edMaterial") == "Stahl" and z.locator("#edTiefe").is_visible())
+    z.fill("#edTiefe", "1.35"); z.fill("#edWerk", ""); z.click("#edSave"); z.wait_for_timeout(100)
+    fw = z.evaluate("id => drawings.find(d => d.id === id)", fw["id"])
+    check("Leitungen: Tiefe geaendert, Werk geleert", fw["tiefe"] == 1.35 and fw["werk"] == "" and fw["material"] == "Stahl")
+    z.click("#ed-" + fw["id"]); z.select_option("#edKind", "hecke"); z.wait_for_timeout(50)
+    check("Leitungen: Angaben nur bei Leitungen sichtbar", not z.locator("#edTiefe").is_visible())
+    z.click("#edSave"); z.wait_for_timeout(100)
+    fw = z.evaluate("id => drawings.find(d => d.id === id)", fw["id"])
+    check("Leitungen: Art auf Hecke gewechselt -> Tiefe, Durchmesser, Material fallen weg", fw["kind"] == "hecke" and fw["tiefe"] is None and fw["durchmesser"] is None and fw["material"] == "", str(fw))
+    # Import aus GeoJSON und DXF (Modul erst beim Tipp geladen)
+    check("Import: Modul ist vor dem ersten Tipp nicht geladen", z.evaluate("typeof modalImport") == "undefined")
+    z.click("#importBtn"); z.wait_for_timeout(300)
+    check("Import: Fenster mit Dateiwahl und Hinweis zum Werkleitungsplan", z.locator("#impFile").count() == 1 and "ersetzen keinen Werkleitungsplan" in z.inner_text("#modal") and z.locator("#impSave").is_disabled())
+    gj = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"name": "<i>Hauptleitung</i>", "kind": "wasser", "tiefe": 1.4, "dn": 200, "material": "Guss"}, "geometry": {"type": "LineString", "coordinates": [[8.8203, 47.2252], [8.8211, 47.2253], [8.8219, 47.2254]]}},
+        {"type": "Feature", "properties": {"art": "Schacht"}, "geometry": {"type": "Point", "coordinates": [8.8211, 47.2253]}},
+        {"type": "Feature", "properties": {"layer": "Rasenflaeche"}, "geometry": {"type": "Polygon", "coordinates": [[[8.8200, 47.2250], [8.8204, 47.2250], [8.8204, 47.2252], [8.8200, 47.2250]]]}},
+        {"type": "Feature", "properties": {"layer": "Kabel Swisscom"}, "geometry": {"type": "MultiLineString", "coordinates": [[[8.8203, 47.2251], [8.8210, 47.2251]], [[8.8210, 47.2251], [8.8215, 47.2249]]]}},
+        {"type": "Feature", "properties": {"layer": "Unbekannt"}, "geometry": {"type": "LineString", "coordinates": [[8.8203, 47.2248], [8.8210, 47.2248]]}}]}
+    n0 = z.evaluate("drawings.length")
+    z.set_input_files("#impFile", files=[{"name": "leitungen.geojson", "mimeType": "application/json", "buffer": json.dumps(gj).encode()}]); z.wait_for_timeout(300)
+    check("Import GeoJSON: 6 Elemente in 5 Gruppen, Koordinaten WGS84 erkannt", "6 Elemente in 5 Gruppe(n)" in z.inner_text("#impState") and "WGS84" in z.inner_text("#impState"), z.inner_text("#impState"))
+    kinds = [z.input_value("#impKind-%d" % i) for i in range(5)]
+    check("Import GeoJSON: Art aus Eigenschaft oder Ebene vorgeschlagen, Unbekanntes nicht angekreuzt", kinds == ["wasser", "schacht", "rasen", "kabel", ""] and not z.is_checked("#impOn-4"), str(kinds))
+    z.click("#impLeitBox summary"); z.fill("#impTiefe", "0.8"); z.fill("#impWerk", "Swisscom")
+    z.click("#impSave"); z.wait_for_timeout(300)
+    new = z.evaluate("n => drawings.slice(n)", n0)
+    w_imp = [d for d in new if d["kind"] == "wasser"]
+    k_imp = [d for d in new if d["kind"] == "kabel"]
+    check("Import GeoJSON: Wasser, Schacht, Rasen und zwei Kabel gespeichert, Unbekanntes nicht", sorted(d["kind"] for d in new) == ["kabel", "kabel", "rasen", "schacht", "wasser"] and z.locator("#modal").count() == 0, str([d["kind"] for d in new]))
+    check("Import GeoJSON: Angaben aus der Datei gewinnen, sonst die Angaben fuer alle", w_imp[0]["tiefe"] == 1.4 and w_imp[0]["durchmesser"] == 200 and w_imp[0]["material"] == "Guss" and w_imp[0]["werk"] == "Swisscom"
+          and all(d["tiefe"] == 0.8 and d["werk"] == "Swisscom" for d in k_imp) and not any("tiefe" in d and d["tiefe"] is not None for d in new if d["kind"] == "rasen"), str(w_imp))
+    check("Import GeoJSON: Name als Text, Flaeche geschlossen, Protokoll 'Importiert'", w_imp[0]["label"] == "<i>Hauptleitung</i>" and z.locator("#detail i").count() == 0
+          and [d for d in new if d["kind"] == "rasen"][0]["geom"]["coordinates"][0][0] == [d for d in new if d["kind"] == "rasen"][0]["geom"]["coordinates"][0][-1] and "Importiert: " in z.inner_text("#log"))
+    def to_lv95(lng, lat):
+        p = (lat * 3600 - 169028.66) / 10000; l = (lng * 3600 - 26782.5) / 10000
+        return (2600072.37 + 211455.93 * l - 10938.51 * l * p - 0.36 * l * p * p - 44.54 * l ** 3,
+                1200147.07 + 308807.95 * p + 3745.25 * l * l + 76.63 * p * p - 194.56 * l * l * p + 119.79 * p ** 3)
+    def dxf(ents):
+        L = ["  0", "SECTION", "  2", "HEADER", "  0", "ENDSEC", "  0", "SECTION", "  2", "ENTITIES"]
+        for typ, layer, pts, flags in ents:
+            q = [to_lv95(*p) for p in pts]
+            if typ == "LINE": L += ["  0", "LINE", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 30", "0.0", " 11", "%.3f" % q[1][0], " 21", "%.3f" % q[1][1], " 31", "0.0"]
+            elif typ == "LWPOLYLINE":
+                L += ["  0", "LWPOLYLINE", "  8", layer, " 90", str(len(q)), " 70", str(flags)]
+                for x, y in q: L += [" 10", "%.3f" % x, " 20", "%.3f" % y]
+            elif typ == "CIRCLE": L += ["  0", "CIRCLE", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 30", "0.0", " 40", "0.5"]
+            elif typ == "TEXT": L += ["  0", "TEXT", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 40", "1.0", "  1", "<b>Hallo</b>"]
+        L += ["  0", "ENDSEC", "  0", "EOF"]
+        return "\r\n".join(L)
+    abw = [(8.8204, 47.2247), (8.8212, 47.2248), (8.8220, 47.2246)]
+    data = dxf([("LWPOLYLINE", "ABW_Kanal", abw, 0), ("LINE", "Gas_HD", [(8.8204, 47.2245), (8.8220, 47.2245)], 0), ("CIRCLE", "Schacht", [(8.8212, 47.2248)], 0),
+                ("TEXT", "Beschriftung", [(8.8212, 47.2248)], 0), ("LWPOLYLINE", "Belag neu", [(8.8204, 47.2243), (8.8210, 47.2243), (8.8210, 47.2241), (8.8204, 47.2241)], 1)])
+    z.click("#importBtn"); z.wait_for_timeout(200)
+    n0 = z.evaluate("drawings.length")
+    z.set_input_files("#impFile", files=[{"name": "werkplan.dxf", "mimeType": "application/dxf", "buffer": data.encode()}]); z.wait_for_timeout(300)
+    st_txt = z.inner_text("#impState")
+    check("Import DXF: LV95 erkannt, Ebenen als Gruppen, Text wird nicht uebernommen", "LV95" in st_txt and "4 Elemente in 4 Gruppe(n)" in st_txt and "1 andere Elemente" in st_txt and z.locator("#modal b").count() == 0, st_txt)
+    kinds = [z.input_value("#impKind-%d" % i) for i in range(4)]
+    check("Import DXF: Vorschlag Abwasser, Gas, Schacht, Belag", kinds == ["abwasser", "gas", "schacht", "belag"], str(kinds))
+    z.click("#impOn-1"); z.click("#impLeitBox summary"); z.fill("#impTiefe", "2"); z.click("#impSave"); z.wait_for_timeout(300)
+    new = z.evaluate("n => drawings.slice(n)", n0)
+    check("Import DXF: abgewaehlte Gruppe (Gas) nicht gespeichert", sorted(d["kind"] for d in new) == ["abwasser", "belag", "schacht"], str([d["kind"] for d in new]))
+    ab = [d for d in new if d["kind"] == "abwasser"][0]
+    err = max(math.hypot((c[0] - o[0]) * 75700, (c[1] - o[1]) * 111200) for c, o in zip(ab["geom"]["coordinates"], abw))
+    check("Import DXF: LV95 in Laengen-/Breitengrad umgerechnet (auf etwa 1 m genau), Tiefe fuer alle", err < 2 and ab["tiefe"] == 2 and len(ab["geom"]["coordinates"]) == 3, str(err))
+    bl = [d for d in new if d["kind"] == "belag"][0]
+    check("Import DXF: geschlossene Polylinie wird zur Flaeche (geschlossener Ring)", bl["geom"]["type"] == "Polygon" and len(bl["geom"]["coordinates"][0]) == 5)
+    z.click("#importBtn"); z.wait_for_timeout(200)
+    z.set_input_files("#impFile", files=[{"name": "x.geojson", "mimeType": "application/json", "buffer": json.dumps({"type": "LineString", "coordinates": [[123456789, 5], [123456790, 6]]}).encode()}]); z.wait_for_timeout(300)
+    check("Import: unbekannte Koordinaten -> klarer Hinweis, nichts zu speichern", "Koordinaten nicht erkannt" in z.inner_text("#impState") and z.locator("#impSave").is_disabled())
+    z.set_input_files("#impFile", files=[{"name": "bern.geojson", "mimeType": "application/json", "buffer": json.dumps({"type": "Point", "coordinates": [7.4386, 46.9511]}).encode()}]); z.wait_for_timeout(300)
+    check("Import: Daten weit weg von der Baustelle -> Warnung", "km von der Baustelle entfernt" in z.inner_text("#impState"), z.inner_text("#impState"))
+    z.set_input_files("#impFile", files=[{"name": "kaputt.geojson", "mimeType": "application/json", "buffer": b"{nicht json"}]); z.wait_for_timeout(300)
+    check("Import: kaputte Datei -> Hinweis", "nicht lesbar" in z.inner_text("#impState"))
+    z.click("#modal .cardhead button")
+
     z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: im Modus Leicht steht die Liste mit Hinweis, ohne Karte", "Abwasser · DN 300" in z.inner_text("#detail") and "Zeichnen geht im Modus 3D" in z.inner_text("#detail") and z.locator("#drawBtn").count() == 0)
+    check("Leitungen: im Modus Leicht kein Import-Knopf, Angaben in der Liste", z.locator("#importBtn").count() == 0 and "Wasserleitung · Ø 150 mm · 1,2 m tief" in z.inner_text("#detail") and "Material: PE · Werk: Wasserversorgung" in z.inner_text("#detail"))
     z.click("#modeBtn"); z.wait_for_timeout(600)
     z.click("#drawBtn"); z.click("#dk-wasser"); z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: Wechsel auf Leicht beendet das Zeichnen", not z.locator("#drawBar").is_visible() and z.evaluate("drawState") is None)
@@ -1563,6 +1679,33 @@ with sync_playwright() as p:
     t.click("#open3dBtn"); t.wait_for_timeout(300)
     t.evaluate("setMode('leicht', true)"); t.wait_for_timeout(300)
     check("3D-Ansicht: Wechsel auf Leicht schliesst das Fenster", not t.locator("#v3d").is_visible() and t.evaluate("__three.rendererDisposed") == 5 and t.locator("#open3dBtn").count() == 0)
+
+    # Untergrund und Querschnitt im 3D-Fenster (Demo: Abwasser ohne Tiefe, Wasser 1.2 m, Ø 150, PE)
+    u = raw_page(1280, 900, stubs=True); u.goto(URL + "?modus=3d"); u.wait_for_timeout(800)
+    u.click("#open3dBtn"); u.wait_for_timeout(300)
+    check("Untergrund: Knoepfe erst mit dem 3D-Modul (Leicht bleibt schlank)", u.locator("#v3Under").count() == 1 and l.locator("#v3Under").count() == 0)
+    check("Untergrund: Knoepfe 'Untergrund' und 'Querschnitt' im 3D-Fenster, zu Beginn aus", u.locator("#v3Under").is_visible() and u.get_attribute("#v3Under", "aria-pressed") == "false" and not u.locator("#v3Section").is_visible() and not u.locator("#v3Hint").is_visible())
+    u.click("#v3Under"); u.wait_for_timeout(200)
+    und = u.evaluate("(()=>{ const out = []; __three.lastScene.traverse(o => { if(o.userData && o.userData.under) out.push(o.userData.under); }); return out; })()")
+    check("Untergrund: Rohre der Leitungen in eingetragener Tiefe (Wasser 1.2 m), ohne Tiefe 1 m", set(x["id"] for x in und) == {"z1", "z2"} and all(x["depth"] == 1.2 for x in und if x["id"] == "z2") and all(x["depth"] == 1 for x in und if x["id"] == "z1"), str(und[:3]))
+    check("Untergrund: Boden halb durchsichtig, Schilder mit Durchmesser und Tiefe, ohne Tiefe 'Tiefe ?'", u.evaluate("Object.keys(v3.mats).some(k => k[0] === 'u')") and "Ø 150 mm · 1,2 m tief · PE" in u.evaluate("__three.texts") and "Tiefe ?" in u.evaluate("__three.texts"))
+    check("Untergrund: Infozeile ehrlich (ohne Tiefe angenommen, Mindestdicke) und Hinweis Werkleitungsplan", "1 ohne Tiefe: 1 m angenommen" in u.inner_text("#v3Info") and "mindestens 25 cm" in u.inner_text("#v3Info") and u.locator("#v3Hint").is_visible() and "Werkleitungsplan" in u.inner_text("#v3Hint"), u.inner_text("#v3Info"))
+    check("Untergrund: Kamera darf unter den Boden", u.evaluate("v3.controls.maxPolarAngle") > 1.6 and u.get_attribute("#v3Under", "aria-pressed") == "true")
+    u.click("#v3Cut"); u.wait_for_timeout(200)
+    check("Querschnitt: ohne gezeichnete Strasse Schnitt West-Ost durch die Mitte, Abwasser geschnitten", u.locator("#v3Section").is_visible() and "Schnitt West–Ost" in u.text_content("#v3Section") and [h["d"]["id"] for h in u.evaluate("v3.section.hits")] == ["z1"])
+    u.evaluate("""drawings.push({ id:'r1', site:'s3', kind:'strasse', geom:{ type:'LineString', coordinates:[[8.8200, 47.2255], [8.8226, 47.2263]] }, label:'<b>Bahnhofstr.</b>', breite:7,
+      querschnitt:{ links:[{ t:'trottoir', b:2 }], rechts:[{ t:'trottoir', b:2 }] }, seite:'beide', richtung:'beide', zustand:'', notiz:'', by:'Demo', createdBy:'demo', at:'' }); render();"""); u.wait_for_timeout(300)
+    hits = u.evaluate("v3.section.hits.map(h => [h.d.id, h.s])")
+    check("Querschnitt: quer durch die gezeichnete Strasse, beide Leitungen geschnitten (Wasser links, Abwasser rechts)", sorted(h[0] for h in hits) == ["z1", "z2"] and [h for h in hits if h[0] == "z2"][0][1] < 0 < [h for h in hits if h[0] == "z1"][0][1], str(hits))
+    sec = u.text_content("#v3Section")
+    check("Querschnitt: Zeichnung mit Fahrbahn, Trottoir, Rohren, Tiefe und Himmelsrichtung, Name nur als Text", u.locator("#v3Section svg.secsvg").count() == 1 and u.locator("#v3Section ellipse").count() == 2
+          and "Querschnitt durch Strasse <b>Bahnhofstr.</b>" in sec and u.locator("#v3Section b").count() == 0 and "Wasser Ø150 · 1,2 m" in sec and "Abwasser · Tiefe ?" in sec and "Fahrbahn" in sec and "Trottoir" in sec
+          and "Norden" in sec and "Süden" in sec and "keine Messung" in sec and "ersetzen keinen Werkleitungsplan" in sec, sec)
+    check("Querschnitt: Schnittlinie als helle Wand in der 3D-Ansicht", u.evaluate("(()=>{ let n = 0; __three.lastScene.traverse(o => { if(o.userData && o.userData.cut) n++; }); return n; })()") == 1)
+    u.click("#v3Cut"); u.click("#v3Under"); u.wait_for_timeout(200)
+    check("Untergrund aus: keine Rohre, Querschnitt zu, Hinweis weg", u.evaluate("(()=>{ let n = 0; __three.lastScene.traverse(o => { if(o.userData && (o.userData.under || o.userData.cut)) n++; }); return n; })()") == 0 and not u.locator("#v3Section").is_visible() and not u.locator("#v3Hint").is_visible())
+    u.click("#v3Under"); u.click("#v3Close"); u.wait_for_timeout(200)
+    check("Untergrund: beim Schliessen alles frei, beim naechsten Oeffnen wieder aus", u.evaluate("__three.rendererDisposed") == 1 and u.get_attribute("#v3Under", "aria-pressed") == "false")
 
     # Fehlerfaelle: kein WebGL, three.js nicht ladbar
     w = raw_page(1280, 800, stubs=True); w.goto(URL + "?modus=3d"); w.wait_for_timeout(700)

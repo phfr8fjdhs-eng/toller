@@ -424,6 +424,40 @@ out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values 
 expect "Ausstattung: Breite nur an Strassen (nicht am Fussgängerstreifen)" "violates check constraint" "$out"
 out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','leitplanke','$LINE');")
 expect "Ausstattung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
+# Leitungen: Tiefe, Durchmesser, Material, Werk; neue Arten Fernwärme, Drainage, Meteorwasser, Schutzrohr, Schacht
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser,material,werk) values ('$DSITE','wasser','$LINE',1.25,150,'  PE   100 ','  Wasser  Jona ') returning tiefe||'|'||durchmesser||'|'||material||'|'||werk;")
+expect_eq "Leitung: Tiefe, Durchmesser, Material und Werk gespeichert (Texte bereinigt)" "1.25|150|PE 100|Wasser Jona" "$(echo "$out" | tail -1)"
+LTG=$($P -c "select id from public.drawings where kind='wasser' and durchmesser=150 limit 1")
+for K in fernwaerme drainage meteor schutzrohr; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','$K','$LINE',0.8) returning kind;")
+  expect_eq "Leitung: $K als Linie mit Tiefe" "$K" "$(echo "$out" | tail -1)"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser) values ('$DSITE','schacht','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',2.8,1000) returning kind||'|'||tiefe;")
+expect_eq "Leitung: Schacht als Punkt mit Tiefe und Durchmesser" "schacht|2.80" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','schacht','$LINE');")
+expect "Leitung: Schacht als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',1);")
+expect "Leitung: Tiefe an einem Baum wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,werk) values ('$DSITE','hecke','$LINE','EW');")
+expect "Leitung: Werk an einer Hecke wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','gas','$LINE',31);")
+expect "Leitung: Tiefe über 30 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','gas','$LINE',-1);")
+expect "Leitung: negative Tiefe wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,durchmesser) values ('$DSITE','gas','$LINE',5);")
+expect "Leitung: Durchmesser unter 10 mm wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,material) values ('$DSITE','gas','$LINE',repeat('x',80)) returning length(material);")
+expect_eq "Leitung: Material wird auf 40 Zeichen gekürzt" "40" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "update public.drawings set tiefe=1.6, material='Guss' where id='$LTG' returning tiefe||'|'||material;")
+expect_eq "Leitung: Zeichner ändert Tiefe und Material" "1.60|Guss" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set tiefe=3 where id='$LTG' returning id;")
+expect_not "Leitung: anderer Mitarbeiter kann die Tiefe nicht ändern" "$LTG" "$out"
+out=$(as_user $U3 "update public.drawings set kind='hecke' where id='$LTG';")
+expect "Leitung: Art wechseln auf Hecke geht nur ohne Leitungsangaben" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas' where id='$LTG' returning kind;")
+expect_eq "Leitung: Art wechseln auf andere Leitung behält die Angaben" "gas" "$(echo "$out" | tail -1)"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','drainage','$LINE',1);")
+expect "Leitung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
 out=$(as_user $U4 "delete from public.drawings where id='$DRW' returning id;")
 expect_not "Zeichnung: anderer Mitarbeiter kann fremde Zeichnung nicht löschen" "$DRW" "$out"
 out=$(as_user $U3 "delete from public.drawings where id='$DRW' returning id;")

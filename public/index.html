@@ -107,6 +107,11 @@
   #v3Box{flex:1;min-height:0;position:relative;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#121a22}
   #v3Box canvas{display:block;width:100%;height:100%;touch-action:none}
   #v3Info{font-size:12px}
+  .v3bar{display:flex;gap:8px;flex-wrap:wrap}
+  .v3bar button{min-height:40px}
+  .v3bar button[aria-pressed=true]{background:#0f1419;color:#fff;border-color:#c9d1d9}
+  #v3Section{max-height:46%;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:8px 10px;flex:none}
+  .secsvg{display:block;max-width:760px;height:auto}
 
   .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:16px}
   .panel h2{font-size:14px;margin:0 0 8px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
@@ -169,6 +174,9 @@
   .drow{display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid var(--line);font-size:13px}
   .drow .mtxt{flex:1;min-width:0}
   .swatch{width:14px;height:14px;border-radius:4px;flex:none;display:inline-block}
+  .leitbox{border:1px solid var(--line);border-radius:10px;padding:0 10px}
+  .leitbox[open]{padding-bottom:10px}
+  .leitbox summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-size:14px}
   .drawkinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
   button.drawkind{display:flex;align-items:center;gap:8px;min-height:44px;text-align:left}
   #drawBar{position:fixed;left:0;right:0;top:0;z-index:70;background:#1f6feb;color:#fff;padding:10px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
@@ -181,6 +189,10 @@
   .qsrow{display:flex;gap:6px;align-items:center}
   .qsrow select{flex:1 1 auto;min-width:0}
   .qsrow input{width:84px;flex:none}
+  .impRow{flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
+  .impRow input[type=checkbox]{width:24px;height:24px}
+  .impRow .mtxt{flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
+  .impRow select{flex:1 1 180px}
   .qssvg{background:#0d1117;border-radius:8px;display:block}
   .mrow.hl{outline:2px solid var(--sel);outline-offset:2px;border-radius:8px}
   .mpop{display:flex;flex-direction:column;gap:4px;font-size:13px;min-width:180px}

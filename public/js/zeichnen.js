@@ -12,6 +12,10 @@ const DRAW_KINDS = {
   gas:     { t:"Gasleitung", g:"line", color:"#a78bfa", leitung:true },
   strom:   { t:"Stromleitung", g:"line", color:"#ec4899", leitung:true },
   kabel:   { t:"Kabel / Telekom", g:"line", color:"#22d3ee", leitung:true },
+  fernwaerme:{ t:"Fernwärme", g:"line", color:"#c0622f", leitung:true },
+  drainage:{ t:"Drainage", g:"line", color:"#6d9eb0", leitung:true },
+  meteor:  { t:"Meteorwasser", g:"line", color:"#5b6fd6", leitung:true },
+  schutzrohr:{ t:"Schutzrohr", g:"line", color:"#c8b28a", leitung:true },
   hecke:   { t:"Hecke", g:"line", color:"#7d8f45" },
   // Strassenausstattung: Fussgängerstreifen quer über die Fahrbahn zeichnen (weiss, nie gelb: Gelb ist die Statusfarbe "wartet")
   fussgaenger:{ t:"Fussgängerstreifen", g:"line", color:"#f4f4f2", hint:"Quer über die Fahrbahn zeichnen, von einem Rand zum anderen." },
@@ -19,19 +23,23 @@ const DRAW_KINDS = {
   leitplanke:{ t:"Leitplanke", g:"line", color:"#9aa5b1" },
   baum:    { t:"Baum", g:"point", color:"#7d8f45" },
   pfosten: { t:"Pfosten", g:"point", color:"#e9ecef" },
+  schacht: { t:"Schacht", g:"point", color:"#8a96a3", leitung:true },
   bereich: { t:"Baustellenbereich", g:"area" },
   rasen:   { t:"Rasen / Pflanzfläche", g:"area", color:"#8aa05a" },
   belag:   { t:"Belag", g:"area", color:"#a7b1bc" },
   tempo30: { t:"Tempo-30-Zone", g:"area", color:"#5b7d9a" }
 };
-const DRAW_ORDER = ["erneuern","strasse","fussgaenger","randstein","leitplanke","wasser","abwasser","gas","strom","kabel","hecke","baum","pfosten","bereich","rasen","belag","tempo30"];
+const DRAW_ORDER = ["erneuern","strasse","fussgaenger","randstein","leitplanke","wasser","abwasser","meteor","drainage","gas","fernwaerme","strom","kabel","schutzrohr","hecke",
+  "baum","pfosten","schacht","bereich","rasen","belag","tempo30"];
 const LEITUNG_HINWEIS = "Gezeichnete Leitungen sind eine Skizze und ersetzen keinen Werkleitungsplan. Vor dem Graben Pläne einholen.";
 const mapDrawing = r => ({ id:r.id, site:r.site_id, kind:r.kind, geom:r.geom, label:r.label || "", seite:r.seite || "beide",
   richtung:r.richtung || "beide", zustand:r.zustand || "", notiz:r.notiz || "", by:r.author || "", createdBy:r.created_by, at:r.created_at,
-  breite:numOrNull(r.breite), querschnitt:cleanQuerschnitt(r.querschnitt) });
+  breite:numOrNull(r.breite), querschnitt:cleanQuerschnitt(r.querschnitt),
+  tiefe:numOrNull(r.tiefe), durchmesser:numOrNull(r.durchmesser), material:r.material || "", werk:r.werk || "" });
 let seiteOk = true;    // false, wenn die Spalte drawings.seite noch fehlt (schema.sql erneut ausführen)
 let attrOk = true;     // false, wenn richtung/zustand/notiz und das Bearbeiten noch fehlen (schema.sql erneut ausführen)
 let breiteOk = true;   // false, wenn breite/querschnitt noch fehlen (schema.sql erneut ausführen)
+let leitOk = true;     // false, wenn tiefe/durchmesser/material/werk noch fehlen (schema.sql erneut ausführen)
 const numOrNull = v => v == null || v === "" || !isFinite(Number(v)) ? null : Number(v);
 
 /* Strassen: Breite der Fahrbahn (Meter) und Querschnitt. Der Querschnitt nennt je Seite (links/rechts in Zeichnungsrichtung)
@@ -57,6 +65,19 @@ function querschnittText(d){
   const total = parts.reduce((a, x) => a + x.b, 0);
   return parts.map(x => (x.t === "fahrbahn" ? "Fahrbahn" : QS_TYPES[x.t].t) + " " + fmtM(x.b)).join(" | ") + (parts.length > 1 ? " · gesamt " + fmtM(total) : "");
 }
+/* Leitungen und Schächte: Tiefe ab Terrain (m), Durchmesser (mm), Material und Werk (Eigentümer). Von Hand eingetragen oder
+   importiert, keine Messung. Gezeichnete Leitungen ersetzen nie einen Werkleitungsplan. */
+const isLeitung = kind => !!(DRAW_KINDS[kind] && DRAW_KINDS[kind].leitung);
+const LEIT_MAT = ["PE", "PVC", "PP", "Guss", "Stahl", "Beton", "Steinzeug", "GFK", "Kupfer", "Faserzement"];
+function cleanLeit(o){
+  const t = numOrNull(o.tiefe), dm = numOrNull(o.durchmesser);
+  return { tiefe:t != null && t >= 0 && t <= 30 ? Math.round(t * 100) / 100 : null, durchmesser:dm != null && dm >= 10 && dm <= 5000 ? Math.round(dm) : null,
+           material:trimText(o.material, 40), werk:trimText(o.werk, 60) };
+}
+const hasLeit = d => d.tiefe != null || d.durchmesser != null || !!d.material || !!d.werk;
+const fmtTiefe = t => String(t).replace(".", ",") + " m tief";
+const leitExtra = d => isLeitung(d.kind) ? (d.durchmesser != null ? " · Ø " + d.durchmesser + " mm" : "") + (d.tiefe != null ? " · " + fmtTiefe(d.tiefe) : "") : "";
+const leitText = d => [d.material ? "Material: " + d.material : "", d.werk ? "Werk: " + d.werk : ""].filter(Boolean).join(" · ");
 const UPDATE_HINWEIS = "Das braucht ein Datenbank-Update: schema.sql im Supabase SQL Editor noch einmal ausführen.";
 // Zustand einer Zeichnung (frei wählbar, später änderbar) und Fahrtrichtung einer gezeichneten Strasse
 const ZUSTAND = { "":"keine Angabe", neu:"neu", bestand:"bestehend", erneuern:"wird erneuert", rueckbau:"Rückbau" };
@@ -64,7 +85,7 @@ const hasDir = kind => kind === "strasse" || kind === "erneuern";
 function dirNames(pts){ const n = sideNames(pts); return { hin:n.rechts.replace("Fahrtrichtung", "Einbahn Richtung"), her:n.links.replace("Fahrtrichtung", "Einbahn Richtung") }; }
 const dirOf = d => hasDir(d.kind) && (d.richtung === "hin" || d.richtung === "her") && d.geom && d.geom.type === "LineString" ? dirNames(d.geom.coordinates)[d.richtung] : "";
 // Zusatz hinter der Art: "neu · nur Fahrtrichtung Osten · Einbahn Richtung Osten · DN 150"
-const drawingExtra = d => (d.zustand && ZUSTAND[d.zustand] ? " · " + ZUSTAND[d.zustand] : "") + (sideOf(d) ? " · nur " + sideOf(d) : "") + (dirOf(d) ? " · " + dirOf(d) : "") + (d.label ? " · " + d.label : "");
+const drawingExtra = d => (d.zustand && ZUSTAND[d.zustand] ? " · " + ZUSTAND[d.zustand] : "") + (sideOf(d) ? " · nur " + sideOf(d) : "") + (dirOf(d) ? " · " + dirOf(d) : "") + leitExtra(d) + (d.label ? " · " + d.label : "");
 
 /* Welche Fahrtrichtung ist "links" bzw. "rechts" einer Linie (von Anfang zu Ende)? Rechtsverkehr: auf der rechten Seite
    fährt man in Zeichnungsrichtung, auf der linken entgegen. Für "nur Fahrtrichtung Osten" usw. */
@@ -119,10 +140,12 @@ async function addDrawings(s, kind, geoms, label, seite, extra){
   const zustand = ZUSTAND[extra.zustand] && extra.zustand ? extra.zustand : "", notiz = trimText(extra.notiz, 200);
   const more = richtung !== "beide" || zustand || notiz;
   const br = hasBreite(kind) ? numOrNull(extra.breite) : null, breite = br != null && br >= 1 && br <= 40 ? Math.round(br * 10) / 10 : null;
+  const leit = isLeitung(kind) ? cleanLeit(extra) : cleanLeit({}), withLeit = hasLeit(leit);
   if(!geoms.length) return false;
   if(!LIVE){
-    geoms.forEach(g => drawings.push({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, breite, querschnitt:null, by:"Demo", createdBy:"demo", at:new Date().toISOString() }));
+    geoms.forEach(g => drawings.push(Object.assign({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, breite, querschnitt:null, by:"Demo", createdBy:"demo", at:new Date().toISOString() }, leit)));
   }else{
+    if(withLeit && !leitOk){ toast("Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS, true); return false; }
     if(!drawingsOk){ toast("Nicht gespeichert: Datenbank-Update nötig (schema.sql erneut ausführen).", true); return false; }
     if(seite !== "beide" && !seiteOk){ toast("Nur eine Strassenseite braucht ein Datenbank-Update (schema.sql erneut ausführen).", true); return false; }
     if(more && !attrOk){ toast("Zustand, Fahrtrichtung und Notiz: " + UPDATE_HINWEIS, true); return false; }
@@ -132,12 +155,13 @@ async function addDrawings(s, kind, geoms, label, seite, extra){
       if(seite !== "beide") row.seite = seite;
       if(more){ row.richtung = richtung; row.zustand = zustand; row.notiz = notiz; }
       if(breite != null) row.breite = breite;
+      if(withLeit) Object.assign(row, leit);
       return row; })).select();
     if(r.error){ toast("Zeichnung konnte nicht gespeichert werden: " + r.error.message, true); return false; }
     r.data.forEach(row => upsertDrawing(mapDrawing(row)));
   }
   const k = DRAW_KINDS[kind].t + drawingExtra({ kind, geom:geoms[0], seite, richtung, zustand, label:"" }).replace(/ · /g, ", ").replace(/^, /, " ");
-  addLog("Gezeichnet: " + (geoms.length > 1 ? geoms.length + " × " : "") + k + (label ? " " + label : "") + " (" + s.name + ")");
+  addLog((extra.verb || "Gezeichnet") + ": " + (geoms.length > 1 ? geoms.length + " × " : "") + k + (label ? " " + label : "") + " (" + s.name + ")");
   render();
   return true;
 }
@@ -149,11 +173,18 @@ async function updateDrawingRow(d, patch){
   if(patch.notiz != null) patch.notiz = trimText(patch.notiz, 200);
   if(patch.kind && !hasBreite(patch.kind)){ patch.breite = null; patch.querschnitt = null; }      // Breite und Querschnitt gibt es nur bei Strassen
   if("querschnitt" in patch) patch.querschnitt = cleanQuerschnitt(patch.querschnitt);
+  const leitKeys = ["tiefe", "durchmesser", "material", "werk"].some(x => x in patch);
+  if(!isLeitung(patch.kind || d.kind)){ if(patch.kind || leitKeys) Object.assign(patch, cleanLeit({})); }      // Tiefe usw. gibt es nur bei Leitungen und Schächten
+  else if(leitKeys) Object.assign(patch, cleanLeit(Object.assign({}, d, patch)));
   if(LIVE){
     if(!attrOk){ toast("Bearbeiten: " + UPDATE_HINWEIS, true); return false; }
     if(!breiteOk){
       if(patch.breite != null || patch.querschnitt){ toast("Breite und Querschnitt: " + UPDATE_HINWEIS, true); return false; }
       delete patch.breite; delete patch.querschnitt;
+    }
+    if(!leitOk){
+      if(hasLeit(cleanLeit(patch))){ toast("Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS, true); return false; }
+      ["tiefe", "durchmesser", "material", "werk"].forEach(x => { delete patch[x]; });
     }
     const r = await sb.from("drawings").update(patch).eq("id", d.id).select();
     if(r.error){ toast("Ändern fehlgeschlagen: " + r.error.message, true); return false; }
@@ -166,6 +197,26 @@ async function updateDrawingRow(d, patch){
   addLog("Zeichnung geändert: " + drawingTitle(now) + (s ? " (" + s.name + ")" : ""));
   render();
   return true;
+}
+// Felder für Leitungen und Schächte (Tiefe, Durchmesser, Material, Werk), pre = Anfang der ids ("draw" oder "ed")
+function leitFields(box, pre, d){
+  d = d || {};
+  const t = input("number", d.tiefe != null ? String(d.tiefe) : "", pre + "Tiefe"); t.min = "0"; t.max = "30"; t.step = "0.05"; t.placeholder = "z. B. 1.2";
+  box.appendChild(field("Tiefe in m (ab Terrain bis Mitte Rohr, beim Schacht bis zur Sohle)", t));
+  const dm = input("number", d.durchmesser != null ? String(d.durchmesser) : "", pre + "Durchmesser"); dm.min = "10"; dm.max = "5000"; dm.step = "1"; dm.placeholder = "z. B. 150";
+  box.appendChild(field("Durchmesser in mm", dm));
+  const ma = input("text", d.material || "", pre + "Material"); ma.maxLength = 40; ma.placeholder = "z. B. PE, Guss, Beton"; ma.setAttribute("list", pre + "MatList");
+  box.appendChild(field("Material", ma)); box.appendChild(datalist(pre + "MatList", LEIT_MAT));
+  const wk = input("text", d.werk || "", pre + "Werk"); wk.maxLength = 60; wk.placeholder = "z. B. Wasserversorgung, EW, Swisscom";
+  box.appendChild(field("Werk (Eigentümer der Leitung)", wk));
+  return { tiefe:t, durchmesser:dm, material:ma, werk:wk,
+    // Werte prüfen: leer ist erlaubt, sonst im gültigen Bereich (sonst Hinweis und null)
+    read(){
+      const tv = numOrNull(t.value), dv = numOrNull(dm.value);
+      if(t.value !== "" && (tv == null || tv < 0 || tv > 30)){ toast("Tiefe: zwischen 0 und 30 m.", true); return null; }
+      if(dm.value !== "" && (dv == null || dv < 10 || dv > 5000)){ toast("Durchmesser: zwischen 10 und 5000 mm.", true); return null; }
+      return cleanLeit({ tiefe:tv, durchmesser:dv, material:ma.value, werk:wk.value });
+    } };
 }
 // Fenster "Bearbeiten": alle Angaben einer Zeichnung, dazu der Knopf, um den Verlauf auf der Karte zu ändern
 function modalEditDrawing(d){
@@ -224,12 +275,15 @@ function modalEditDrawing(d){
   brIn.oninput = drawQs;
   drawQs();
   body.appendChild(qsWrap);
-  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; qsWrap.hidden = !(line && hasBreite(kindSel.value)); };
+  const leitWrap = el("div"), lf = leitFields(leitWrap, "ed", d);
+  body.appendChild(leitWrap);
+  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; qsWrap.hidden = !(line && hasBreite(kindSel.value)); leitWrap.hidden = !isLeitung(kindSel.value); };
   kindSel.onchange = show; show();
   const note = input("text", d.notiz || "", "edNotiz"); note.maxLength = 200; note.placeholder = "z. B. Material, Durchmesser, Tiefe, Termin";
   body.appendChild(field("Notiz", note));
   if(DRAW_KINDS[d.kind] && DRAW_KINDS[d.kind].leitung) body.appendChild(el("div", "warn", LEITUNG_HINWEIS));
   if(LIVE && !attrOk) body.appendChild(el("div", "warn", "Bearbeiten: " + UPDATE_HINWEIS));
+  else if(LIVE && !leitOk && isLeitung(d.kind)) body.appendChild(el("div", "warn", "Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS));
   const row = el("div", "inforow");
   const save = el("button", "primary", "Speichern"); save.type = "button"; save.id = "edSave";
   save.onclick = async ()=>{
@@ -242,6 +296,11 @@ function modalEditDrawing(d){
       if(br != null && (br < 1 || br > 40)){ toast("Breite der Fahrbahn: zwischen 1 und 40 m.", true); save.disabled = false; return; }
       const q = cleanQuerschnitt(qs);
       if(br != null || q || d.breite != null || d.querschnitt){ patch.breite = br != null ? Math.round(br * 10) / 10 : null; patch.querschnitt = q; }
+    }
+    if(isLeitung(kind)){
+      const lv = lf.read();
+      if(!lv){ save.disabled = false; return; }
+      if(hasLeit(lv) || hasLeit(d)) Object.assign(patch, lv);
     }
     const ok = await updateDrawingRow(d, patch);
     if(ok) closeModal(); else save.disabled = false;
@@ -308,6 +367,12 @@ function renderDrawings(box, s){
   } else if(MODE !== "3d"){
     box.appendChild(el("div", "empty", "Zeichnen geht im Modus 3D auf der Karte."));
   }
+  // Import aus GeoJSON oder DXF (Modus 3D, am Computer): das Modul wird erst beim Tipp geladen
+  if(MODE === "3d"){
+    const ib = el("button", "", "Importieren (GeoJSON, DXF)"); ib.id = "importBtn"; ib.type = "button";
+    ib.onclick = ()=>loadScript("js/import.js").then(ok => ok && typeof modalImport === "function" ? modalImport(s) : toast("Import konnte nicht geladen werden (kein Internet?).", true));
+    box.appendChild(ib);
+  }
   const list = drawings.filter(d => d.site === s.id)
     .sort((a, b) => DRAW_ORDER.indexOf(a.kind) - DRAW_ORDER.indexOf(b.kind) || String(a.at).localeCompare(String(b.at)));
   if(!list.length){ box.appendChild(el("div", "empty", "Noch nichts gezeichnet.")); return; }
@@ -322,6 +387,7 @@ function renderDrawings(box, s){
     const meas = drawingMeasure(d);
     t.appendChild(el("div", "muted", (meas ? meas + " (aus der Zeichnung) · " : "") + "gezeichnet von " + (d.by || "?")));
     if(hasBreite(d.kind) && (d.breite != null || d.querschnitt)) t.appendChild(el("div", "muted", "Querschnitt: " + querschnittText(d)));
+    if(isLeitung(d.kind) && leitText(d)) t.appendChild(el("div", "muted", leitText(d)));
     if(d.notiz) t.appendChild(el("div", "muted", "Notiz: " + d.notiz));
     r.appendChild(t);
     if(canDeleteDrawing(d)){
@@ -345,6 +411,10 @@ function modalDraw(s){
   body.appendChild(field("Notiz (freiwillig)", note));
   const br = input("number", "", "drawBreite"); br.min = "1"; br.max = "40"; br.step = "0.1"; br.placeholder = String(ROAD_W);
   body.appendChild(field("Breite der Fahrbahn in m (nur Strassen, freiwillig, leer = " + ROAD_W + " m)", br));
+  const leitBox = el("details", "leitbox"); leitBox.id = "drawLeitBox";
+  leitBox.appendChild(el("summary", "", "Leitungen und Schacht: Tiefe, Durchmesser, Material, Werk (freiwillig)"));
+  const lf = leitFields(leitBox, "draw");
+  body.appendChild(leitBox);
   body.appendChild(el("div", "empty", "Bei Strassen wählst du nach dem Zeichnen die Fahrtrichtung. Querschnitt (Trottoir, Velostreifen, Grünstreifen) und alles andere lässt sich später unter \"Bearbeiten\" ändern."));
   const groups = [["Auf der echten Strasse (Linie folgt der Strasse)", "snap"], ["Linien (Strasse / Weg rastet auf Strassen der Karte ein)", "line"], ["Punkte (mehrere nacheinander möglich)", "point"], ["Flächen", "area"]];
   groups.forEach(([title, g])=>{
@@ -355,7 +425,10 @@ function modalDraw(s){
       const sw = el("span", "swatch" + (k === "erneuern" ? " stripes" : "")); sw.style.background = k === "erneuern" ? "" : (DRAW_KINDS[k].color || "transparent");
       if(k === "bereich") sw.style.border = "2px solid var(--muted)";
       b.appendChild(sw); b.appendChild(el("span", "", DRAW_KINDS[k].t));
-      b.onclick = ()=>startDrawing(s, k, lab.value, { zustand:zu.value, notiz:note.value, breite:br.value });
+      b.onclick = ()=>{
+        const lv = isLeitung(k) ? lf.read() : {};
+        if(lv) startDrawing(s, k, lab.value, Object.assign({ zustand:zu.value, notiz:note.value, breite:br.value }, lv));
+      };
       wrap.appendChild(b);
     });
     body.appendChild(wrap);

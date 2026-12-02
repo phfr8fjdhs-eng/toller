@@ -151,6 +151,20 @@ alter table public.drawings add column if not exists breite numeric(4,1);
 alter table public.drawings add column if not exists querschnitt jsonb;
 alter table public.drawings drop constraint if exists drawings_breite_check;
 alter table public.drawings add constraint drawings_breite_check check (breite is null or (breite >= 1 and breite <= 40));
+-- Leitungen und Schächte: Tiefe ab Terrain in Metern, Durchmesser in mm, Material und Werk (Eigentümer). Von Hand eingetragen
+-- oder importiert, keine Messung. Nur bei Leitungen und Schächten erlaubt (drawings_leitung_check weiter unten).
+alter table public.drawings add column if not exists tiefe numeric(4,2);
+alter table public.drawings add column if not exists durchmesser integer;
+alter table public.drawings add column if not exists material text not null default '';
+alter table public.drawings add column if not exists werk text not null default '';
+alter table public.drawings drop constraint if exists drawings_tiefe_check;
+alter table public.drawings add constraint drawings_tiefe_check check (tiefe is null or (tiefe >= 0 and tiefe <= 30));
+alter table public.drawings drop constraint if exists drawings_durchmesser_check;
+alter table public.drawings add constraint drawings_durchmesser_check check (durchmesser is null or (durchmesser >= 10 and durchmesser <= 5000));
+alter table public.drawings drop constraint if exists drawings_material_check;
+alter table public.drawings add constraint drawings_material_check check (length(material) <= 40);
+alter table public.drawings drop constraint if exists drawings_werk_check;
+alter table public.drawings add constraint drawings_werk_check check (length(werk) <= 60);
 
 -- ---------------------------------------------------------------- Hilfsfunktionen
 
@@ -194,10 +208,10 @@ begin
   t := g->>'type';
   c := g->'coordinates';
   if c is null or jsonb_typeof(c) <> 'array' then return false; end if;
-  if k in ('baum', 'pfosten') then
+  if k in ('baum', 'pfosten', 'schacht') then
     return t = 'Point' and public.drawing_pos_ok(c);
   elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke',
-              'fussgaenger', 'randstein', 'leitplanke') then
+              'fussgaenger', 'randstein', 'leitplanke', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr') then
     if t is distinct from 'LineString' then return false; end if;
     n := jsonb_array_length(c);
     if n < 2 or n > 500 then return false; end if;
@@ -353,6 +367,10 @@ alter table public.drawings add constraint drawings_querschnitt_ok check (public
 -- Breite und Querschnitt gibt es nur bei Strassen
 alter table public.drawings drop constraint if exists drawings_strasse_check;
 alter table public.drawings add constraint drawings_strasse_check check ((breite is null and querschnitt is null) or kind in ('strasse', 'erneuern'));
+-- Tiefe, Durchmesser, Material und Werk gibt es nur bei Leitungen und Schächten
+alter table public.drawings drop constraint if exists drawings_leitung_check;
+alter table public.drawings add constraint drawings_leitung_check check ((tiefe is null and durchmesser is null and material = '' and werk = '')
+  or kind in ('wasser', 'abwasser', 'gas', 'strom', 'kabel', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr', 'schacht'));
 
 create or replace function public.drawings_stamp()
 returns trigger
@@ -364,6 +382,8 @@ declare
 begin
   new.label := left(regexp_replace(trim(coalesce(new.label, '')), '\s+', ' ', 'g'), 60);
   new.notiz := left(regexp_replace(trim(coalesce(new.notiz, '')), '\s+', ' ', 'g'), 200);
+  new.material := left(regexp_replace(trim(coalesce(new.material, '')), '\s+', ' ', 'g'), 40);
+  new.werk := left(regexp_replace(trim(coalesce(new.werk, '')), '\s+', ' ', 'g'), 60);
   if tg_op = 'UPDATE' then
     -- Beim Bearbeiten bleiben Baustelle, Zeichner und Zeitpunkt, wie sie waren
     new.site_id := old.site_id; new.author := old.author; new.created_by := old.created_by; new.created_at := old.created_at;
@@ -656,7 +676,7 @@ grant select on public.downtimes to authenticated;
 grant select, insert, delete on public.drawings to authenticated;
 revoke update, truncate on public.drawings from authenticated;
 -- Bearbeiten nur dieser Spalten (Baustelle, Zeichner und Zeit bleiben fest, zusätzlich sichert der Trigger drawings_stamp)
-grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt) on public.drawings to authenticated;
+grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt, tiefe, durchmesser, material, werk) on public.drawings to authenticated;
 grant execute on function public.is_approved(), public.is_admin() to authenticated;
 
 -- ---------------------------------------------------------------- Echtzeit

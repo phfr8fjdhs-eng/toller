@@ -17,6 +17,16 @@ const FOOT = { bagger:3.7, mini:2.1, dumper:2.4, lkw:4.6, walze:2.6, fertiger:3.
 const TOPH = { bagger:3.3, mini:2.4, dumper:2.4, lkw:3.2, walze:3.0, fertiger:3.3, lader:3.4, tele:3.4, platte:1.2, maeher:1.5, allg:3.1 };
 const MAX3D = 24, PER_ROW = 4, GAP_X = 11, GAP_Z = 10, ROW0 = 6;
 let v3 = null, open3dToken = 0, v3Opener = null;
+// Knöpfe "Untergrund" und "Querschnitt", Platz für den Querschnitt und Hinweis: erst mit diesem Modul (der Modus Leicht bleibt schlank)
+(function(){
+  const wrap = document.querySelector("#v3d .v3wrap");
+  if(!wrap || $("v3Under")) return;
+  const bar = el("div", "v3bar");
+  [["v3Under", "Untergrund"], ["v3Cut", "Querschnitt"]].forEach(([id, t]) => { const b = el("button", "", t); b.id = id; b.type = "button"; b.setAttribute("aria-pressed", "false"); bar.appendChild(b); });
+  const sec = el("div"); sec.id = "v3Section"; sec.hidden = true;
+  const hint = el("div", "warn", LEITUNG_HINWEIS); hint.id = "v3Hint"; hint.hidden = true;
+  wrap.insertBefore(bar, $("v3Box")); wrap.insertBefore(sec, $("v3Info")); wrap.insertBefore(hint, $("v3Info"));
+})();
 
 async function loadThree(){
   if(window.THREE && window.THREE.OrbitControls) return true;
@@ -298,6 +308,8 @@ function tree3(p, x, z, h){
 // Boden und Ausstattung je nach Sparte und vorhandenen Maschinen
 function ground3(p, site, kinds, zFront){
   const zMin = -22, zMax = zFront + 6, isDepot = site.id === "depot";
+  const G = hex => v3.under ? ut3(hex) : m3(hex);                     // Untergrund an: Boden halb durchsichtig, Rohre darunter sichtbar
+  const fl = (w, d, c, x, y, z) => part(p, "Plane", [w, d], G(c), x, y, z, -Math.PI / 2, 0, 0);
   const kind = isDepot ? "hof" : site.sparte;
   const base = { strasse:0x4b5148, garten:0x2f4a33, hof:0x394049, tief:0x4a3d31 }[kind] || 0x4a3d31;
   if(kind === "tief"){
@@ -307,7 +319,7 @@ function ground3(p, site, kinds, zFront){
     hole.moveTo(-20, 7); hole.lineTo(8, 7); hole.lineTo(8, 12); hole.lineTo(-20, 12); hole.lineTo(-20, 7);
     sh.holes.push(hole);
     const gm = own(new THREE.ShapeGeometry(sh));
-    const ground = new THREE.Mesh(gm, m3(base)); ground.rotation.set(-Math.PI / 2, 0, 0); ground.receiveShadow = true; p.add(ground);
+    const ground = new THREE.Mesh(gm, G(base)); ground.rotation.set(-Math.PI / 2, 0, 0); ground.receiveShadow = true; ground.userData.ground = true; p.add(ground);
     flat(p, 28, 5, 0x1c1510, -6, -1.4, -9.5);
     bx(p, 28, 1.4, 0.12, 0x3a2e24, -6, -0.7, -12); bx(p, 28, 1.4, 0.12, 0x3a2e24, -6, -0.7, -7);
     bx(p, 0.12, 1.4, 5, 0x3a2e24, -20, -0.7, -9.5); bx(p, 0.12, 1.4, 5, 0x3a2e24, 8, -0.7, -9.5);
@@ -316,14 +328,14 @@ function ground3(p, site, kinds, zFront){
     cy(p, 0, 2.6, 2, 0x6b5642, -3, 1, -14.5, 0, 0, 0);                                                // Aushub
     if(kinds.has("bagger") || kinds.has("mini")) cy(p, 0, 3.2, 2.6, 0x6b5642, 12, 1.3, -9, 0, 0, 0);
   } else {
-    flat(p, 64, zMax - zMin, base, 0, 0, (zMax + zMin) / 2).receiveShadow = true;
+    const gr = fl(64, zMax - zMin, base, 0, 0, (zMax + zMin) / 2); gr.receiveShadow = true; gr.userData.ground = true;
   }
   // Umgebung (dunkel) als vier Flächen rund um den Boden: kein Deckel über dem Graben
   const zc = (zMax + zMin) / 2, SU = 0x1a2129;
   [[98, 260, -81, zc], [98, 260, 81, zc], [64, zMin - zc + 130, 0, (zc - 130 + zMin) / 2], [64, zc + 130 - zMax, 0, (zMax + zc + 130) / 2]]
-    .forEach(([w, d, x, z]) => { flat(p, w, d, SU, x, -0.02, z).receiveShadow = true; });
+    .forEach(([w, d, x, z]) => { fl(w, d, SU, x, -0.02, z).receiveShadow = true; });
   if(kind === "strasse"){
-    flat(p, 64, 9, 0x2c3036, 0, 0.02, -7.5).receiveShadow = true;
+    fl(64, 9, 0x2c3036, 0, 0.02, -7.5).receiveShadow = true;
     bx(p, 64, 0.06, 0.3, 0xaeb5bd, 0, 0.05, -12); bx(p, 64, 0.06, 0.3, 0xaeb5bd, 0, 0.05, -3);
     for(let x = -28; x <= 28; x += 4) bx(p, 2, 0.04, 0.25, C3.light, x, 0.06, -7.5);
     if(kinds.has("walze") || kinds.has("fertiger")) flat(p, 24, 6, 0x1a1d21, -6, 0.04, -7.5);          // frischer Belag
@@ -340,6 +352,181 @@ function ground3(p, site, kinds, zFront){
   }
   const back = -16;
   fence3(p, -24, back, 24, back); fence3(p, -24, back, -24, zFront); fence3(p, 24, back, 24, zFront);
+}
+
+/* ===== Untergrund und Querschnitt: gezeichnete Leitungen und Schächte der Baustelle =====
+   Lage aus der Zeichnung in Metern um die Mitte der Baustelle (die Maschinen daneben sind nur eine Anordnung), Tiefe wie
+   eingetragen. Rohre mindestens 25 cm dick gezeigt, damit man sie sieht. Ohne Tiefe: 1 m angenommen, blass, Schild "Tiefe ?".
+   Alles nur eine Skizze aus Zeichnungen, ersetzt keinen Werkleitungsplan. Texte nur per fillText oder textContent. */
+const UNDER_MAX = 80, UNDER_FAR = 150, PIPE_MIN = 0.125, TIEFE_DEF = 1, SEG_MAX = 1500;
+const hex3 = c => parseInt(String(c || "#8a96a3").slice(1), 16);
+const v3Origin = site => typeof siteCenter === "function" ? siteCenter(site) : [site.lng, site.lat];
+// Meter um den Ursprung: x nach Osten, y nach Norden
+function metersAt(o){ const kx = 111320 * Math.cos(o[1] * Math.PI / 180), ky = 110574; return p => [(p[0] - o[0]) * kx, (p[1] - o[1]) * ky]; }
+const siteLeit = site => drawings.filter(d => d.site === site.id && isLeitung(d.kind) && d.geom);
+const siteRoads = site => drawings.filter(d => d.site === site.id && (d.kind === "strasse" || d.kind === "erneuern") && d.geom && d.geom.type === "LineString" && (d.geom.coordinates || []).length >= 2);
+function ut3(hex){                                                     // halb durchsichtig, von beiden Seiten sichtbar
+  const key = "u" + hex;
+  return v3.mats[key] || (v3.mats[key] = new THREE.MeshStandardMaterial({ color:hex, roughness:0.9, metalness:0, transparent:true, opacity:0.35, depthWrite:false, side:THREE.DoubleSide }));
+}
+function pipeMat(hex, known){
+  const key = "p" + hex + (known ? "" : "x");
+  return v3.mats[key] || (v3.mats[key] = new THREE.MeshStandardMaterial(known ? { color:hex, roughness:0.5, metalness:0.1 } : { color:hex, roughness:0.5, metalness:0.1, transparent:true, opacity:0.45 }));
+}
+function pipeLabel(d){                                                 // Schild: Art und Bezeichnung, Durchmesser, Tiefe, Material
+  const c = canvas3(360, 64), x = c.getContext("2d");
+  x.fillStyle = "rgba(15,20,25,.85)"; x.fillRect(0, 0, 360, 64);
+  x.fillStyle = DRAW_KINDS[d.kind].color; x.fillRect(0, 0, 10, 64);
+  x.fillStyle = "#e6edf3"; x.font = "bold 22px system-ui, sans-serif";
+  let t = DRAW_KINDS[d.kind].t + (d.label ? " " + d.label : "");
+  while(x.measureText(t).width > 330 && t.length > 1) t = t.slice(0, -1);
+  x.fillText(t, 20, 27);
+  x.fillStyle = "#c3ccd6"; x.font = "19px system-ui, sans-serif";
+  let u = [d.durchmesser != null ? "Ø " + d.durchmesser + " mm" : "", d.tiefe != null ? fmtTiefe(d.tiefe) : "Tiefe ?", d.material].filter(Boolean).join(" · ");
+  while(x.measureText(u).width > 330 && u.length > 1) u = u.slice(0, -1);
+  x.fillText(u, 20, 53);
+  const tex = own(new THREE.CanvasTexture(c)), sm = own(new THREE.SpriteMaterial({ map:tex, transparent:true, depthWrite:false }));
+  const sp = new THREE.Sprite(sm); sp.scale.set(4.2, 4.2 * 64 / 360, 1);
+  return sp;
+}
+function under3D(root, site){
+  const at = metersAt(v3Origin(site)), list = siteLeit(site), x3 = p => { const q = at(p); return [q[0], -q[1]]; };   // three.js: z nach Süden
+  let shown = 0, far = 0, unknown = 0, segs = 0;
+  siteRoads(site).forEach(d=>{                                         // gezeichnete Strassen als dunkles Band auf dem Boden (Orientierung)
+    const P = d.geom.coordinates.map(x3), w = roadWidth(d);
+    for(let i = 1; i < P.length && segs < SEG_MAX; i++, segs++){
+      const a = P[i-1], b = P[i], len = Math.hypot(b[0] - a[0], b[1] - a[1]); if(len < 0.05) continue;
+      part(root, "Box", [len, 0.05, w], ut3(0x3f454c), (a[0] + b[0]) / 2, 0.03, (a[1] + b[1]) / 2, 0, Math.atan2(-(b[1] - a[1]), b[0] - a[0]), 0).userData.road = d.id;
+    }
+  });
+  list.forEach(d=>{
+    if(shown >= UNDER_MAX) return;
+    const g = d.geom, hex = hex3(DRAW_KINDS[d.kind].color), known = d.tiefe != null;
+    if(g.type === "Point"){                                            // Schacht: senkrechter Zylinder bis zur Sohle, Deckel oben
+      const p = x3(g.coordinates); if(Math.hypot(p[0], p[1]) > UNDER_FAR){ far++; return; }
+      const r = d.durchmesser != null ? Math.max(0.3, d.durchmesser / 2000) : 0.5, h = known ? Math.max(0.2, d.tiefe) : 2;
+      if(!known) unknown++;
+      const m = part(root, "Cylinder", [r, r, h, 16], pipeMat(hex, known), p[0], -h / 2, p[1]);
+      m.userData.under = { id:d.id, kind:d.kind, depth:h, r };
+      part(root, "Cylinder", [r + 0.08, r + 0.08, 0.06, 16], m3(C3.dark), p[0], 0.03, p[1]);
+      const lab = pipeLabel(d); lab.position.set(p[0], 1.4, p[1]); root.add(lab);
+      shown++; return;
+    }
+    if(g.type !== "LineString") return;
+    const P = g.coordinates.map(x3);
+    if(!P.some(p => Math.hypot(p[0], p[1]) <= UNDER_FAR)){ far++; return; }
+    if(!known) unknown++;
+    const y = -(known ? d.tiefe : TIEFE_DEF), r = Math.max(PIPE_MIN, (d.durchmesser || 0) / 2000);
+    for(let i = 1; i < P.length && segs < SEG_MAX; i++, segs++){
+      const a = P[i-1], b = P[i], dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz); if(len < 0.05) continue;
+      const m = part(root, "Cylinder", [r, r, len, 12], pipeMat(hex, known), (a[0] + b[0]) / 2, y, (a[1] + b[1]) / 2, 0, Math.atan2(dz, -dx), Math.PI / 2);
+      m.userData.under = { id:d.id, kind:d.kind, depth:-y, r };
+    }
+    const i0 = Math.floor((P.length - 1) / 2), a = P[i0], b = P[Math.min(P.length - 1, i0 + 1)];
+    const lab = pipeLabel(d); lab.position.set((a[0] + b[0]) / 2, 1.2, (a[1] + b[1]) / 2); root.add(lab);
+    shown++;
+  });
+  return { shown, far, unknown, total:list.length };
+}
+
+/* Querschnitt: Schnitt quer zur längsten gezeichneten Strasse, dort wo sie der Mitte der Baustelle am nächsten ist (ohne Strasse:
+   West–Ost durch die Mitte). Gezeigt werden die Teile der Strasse, die geschnittenen Leitungen in ihrer Tiefe und Schächte bis 3 m
+   neben dem Schnitt. Blick in Zeichnungsrichtung der Strasse, rechts = rechte Seite. */
+const compass = (x, y) => Math.abs(x) > Math.abs(y) ? (x > 0 ? "Osten" : "Westen") : (y > 0 ? "Norden" : "Süden");
+function sectionData(site){
+  const at = metersAt(v3Origin(site));
+  const roads = siteRoads(site).map(d => ({ d, P:d.geom.coordinates.map(at) })).sort((a, b) => pathLen2(b.P) - pathLen2(a.P));
+  let C = [0, 0], u = [0, 1], road = null;
+  if(roads.length){
+    road = roads[0]; let best = Infinity;
+    for(let i = 1; i < road.P.length; i++){
+      const a = road.P[i-1], b = road.P[i], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy; if(!L2) continue;
+      const t = Math.max(0, Math.min(1, -(a[0] * dx + a[1] * dy) / L2)), q = [a[0] + dx * t, a[1] + dy * t], dd = Math.hypot(q[0], q[1]);
+      if(dd < best){ best = dd; C = q; const L = Math.sqrt(L2); u = [dx / L, dy / L]; }
+    }
+  }
+  const n = [u[1], -u[0]];                                             // rechts der Strasse (in Zeichnungsrichtung)
+  const q = road ? road.d.querschnitt || { links:[], rechts:[] } : { links:[], rechts:[] }, w = road ? roadWidth(road.d) : 0;
+  const parts = [];
+  if(road){
+    parts.push({ t:"fahrbahn", a:-w / 2, b:w / 2 });
+    [[1, q.rechts], [-1, q.links]].forEach(([sg, list])=>{ let cur = w / 2; list.forEach(x => { parts.push({ t:x.t, a:sg > 0 ? cur : -cur - x.b, b:sg > 0 ? cur + x.b : -cur }); cur += x.b; }); });
+  }
+  const half = Math.max(15, ...parts.map(p => Math.max(Math.abs(p.a), Math.abs(p.b)) + 5));
+  const hits = [], missed = [];
+  siteLeit(site).forEach(d=>{
+    const g = d.geom; let hit = false;
+    if(g.type === "Point"){
+      const p = at(g.coordinates), rel = [p[0] - C[0], p[1] - C[1]], sv0 = rel[0] * n[0] + rel[1] * n[1], along = rel[0] * u[0] + rel[1] * u[1];
+      if(Math.abs(along) <= 3 && Math.abs(sv0) <= half){ hits.push({ d, s:sv0, shaft:true }); hit = true; }
+    } else if(g.type === "LineString"){
+      const P = g.coordinates.map(at);
+      for(let i = 1; i < P.length; i++){
+        const a = P[i-1], b = P[i], e = [b[0] - a[0], b[1] - a[1]], den = e[0] * n[1] - e[1] * n[0];
+        if(Math.abs(den) < 1e-9) continue;
+        const w0 = [C[0] - a[0], C[1] - a[1]], t = (w0[0] * n[1] - w0[1] * n[0]) / den, sv0 = (w0[0] * e[1] - w0[1] * e[0]) / den;
+        if(t >= 0 && t <= 1 && Math.abs(sv0) <= half && !hits.some(h => h.d === d && Math.abs(h.s - sv0) < 0.05)){ hits.push({ d, s:sv0 }); hit = true; }   // Knick genau im Schnitt nur einmal
+      }
+    }
+    if(!hit) missed.push(d);
+  });
+  return { road:road && road.d, C, u, n, half, parts, hits, missed, right:compass(n[0], n[1]), left:compass(-n[0], -n[1]) };
+}
+const pathLen2 = P => P.reduce((a, p, i) => i ? a + Math.hypot(p[0] - P[i-1][0], p[1] - P[i-1][1]) : 0, 0);
+const SEC_FILL = { fahrbahn:"#3f454c", velo:"#4e4a57", trottoir:"#bdb7ad", gruen:"#6f7f4c" };
+function sectionSvg(sd){
+  const W = 640, H = 270, X0 = 34, Y0 = 46, depthOf = h => h.d.tiefe != null ? h.d.tiefe : (h.shaft ? 2 : TIEFE_DEF);
+  const maxD = Math.max(2, ...sd.hits.map(h => depthOf(h) + (h.d.durchmesser || 0) / 2000 + 0.4));
+  const kx = (W - X0 - 14) / (2 * sd.half), ky = (H - Y0 - 30) / maxD;
+  const X = s => X0 + (s + sd.half) * kx, Y = dp => Y0 + dp * ky;
+  sd.exag = ky / kx;                                                    // Tiefe gegenüber der Breite überhöht?
+  const svg = sv("svg", { viewBox:"0 0 " + W + " " + H, width:"100%", class:"secsvg", role:"img", "aria-label":"Querschnitt mit Leitungen" });
+  const txt = (x, y, t, o) => { const e = sv("text", Object.assign({ x, y, "font-size":11, fill:"#c9d1d9" }, o || {})); e.textContent = t; svg.appendChild(e); return e; };
+  svg.appendChild(sv("rect", { x:X0, y:Y0, width:W - X0 - 14, height:maxD * ky, fill:"#4a3d31", opacity:0.55 }));          // Boden
+  for(let m = 0.5; m <= maxD + 1e-9; m += maxD > 4 ? 1 : 0.5){
+    svg.appendChild(sv("line", { x1:X0, y1:Y(m), x2:W - 14, y2:Y(m), stroke:"#8b949e", "stroke-width":0.5, "stroke-dasharray":"2 4" }));
+    txt(2, Y(m) + 4, String(m).replace(".", ",") + " m", { "font-size":10, fill:"#9aa4af" });
+  }
+  svg.appendChild(sv("line", { x1:X0, y1:Y0, x2:W - 14, y2:Y0, stroke:"#c9d1d9", "stroke-width":1.5 }));                    // Terrain
+  sd.parts.forEach(p=>{
+    const raised = p.t === "trottoir" || p.t === "gruen";
+    svg.appendChild(sv("rect", { x:X(p.a), y:Y0 - (raised ? 9 : 5), width:Math.max(1, (p.b - p.a) * kx), height:raised ? 9 : 5, fill:SEC_FILL[p.t] || "#3f454c" }));
+    if((p.b - p.a) * kx > 34) txt(X((p.a + p.b) / 2), Y0 - 14, p.t === "fahrbahn" ? "Fahrbahn" : QS_TYPES[p.t].t, { "text-anchor":"middle", "font-size":10, fill:"#9aa4af" });
+  });
+  sd.hits.slice().sort((a, b) => a.s - b.s).forEach((h, i)=>{
+    const d = h.d, col = DRAW_KINDS[d.kind].color, known = d.tiefe != null, dp = depthOf(h), cx = X(h.s);
+    if(h.shaft){
+      const r = (d.durchmesser != null ? Math.max(0.3, d.durchmesser / 2000) : 0.5);
+      svg.appendChild(sv("rect", { x:cx - r * kx, y:Y0, width:Math.max(3, 2 * r * kx), height:dp * ky, fill:col, opacity:known ? 0.8 : 0.4, stroke:"#ffffff", "stroke-width":1, "stroke-dasharray":known ? "" : "3 2" }));
+    } else {
+      const r = Math.max(0.05, (d.durchmesser || 0) / 2000);
+      svg.appendChild(sv("ellipse", { cx, cy:Y(dp), rx:Math.max(4, r * kx), ry:Math.max(4, r * ky), fill:col, opacity:known ? 1 : 0.45, stroke:"#ffffff", "stroke-width":1, "stroke-dasharray":known ? "" : "3 2" }));
+    }
+    const short = DRAW_KINDS[d.kind].t.replace(/leitung$/, "").replace(/ \/.*$/, "");
+    const lab = short + (d.durchmesser != null ? " Ø" + d.durchmesser : "") + " · " + (known ? String(d.tiefe).replace(".", ",") + " m" : "Tiefe ?");
+    txt(cx, Math.min(H - 4, Y(dp) + 16 + (i % 2) * 12), lab, { "text-anchor":"middle", "font-size":10, fill:"#e6edf3" });
+  });
+  txt(X0, Y0 - 26, "◀ " + sd.left, { "font-size":11, fill:"#9aa4af" });
+  txt(W - 14, Y0 - 26, sd.right + " ▶", { "font-size":11, fill:"#9aa4af", "text-anchor":"end" });
+  return svg;
+}
+function showSection(site){
+  const box = $("v3Section");
+  box.innerHTML = "";
+  if(!v3 || !v3.cut){ box.hidden = true; return; }
+  box.hidden = false;
+  const sd = v3.section = sectionData(site);
+  box.appendChild(el("div", "sub", sd.road ? "Querschnitt durch " + (DRAW_KINDS[sd.road.kind].t.replace(/ \/.*$/, "")) + (sd.road.label ? " " + sd.road.label : "") + " (Blick in Zeichnungsrichtung)"
+    : "Schnitt West–Ost durch die Mitte der Baustelle (keine Strasse gezeichnet)"));
+  box.appendChild(sectionSvg(sd));
+  box.appendChild(el("div", "muted", (sd.hits.length === 1 ? "1 Leitung oder Schacht im Schnitt" : sd.hits.length ? sd.hits.length + " Leitungen und Schächte im Schnitt" : "Keine gezeichnete Leitung kreuzt den Schnitt")
+    + (sd.missed.length ? " · nicht geschnitten: " + sd.missed.length : "") + " · Breite ±" + Math.round(sd.half) + " m" + (sd.exag > 1.2 ? ", Tiefe " + Math.round(sd.exag) + "-fach überhöht" : "") + ". Lage und Tiefe von Hand eingetragen, keine Messung."));
+  box.appendChild(el("div", "warn", LEITUNG_HINWEIS));
+}
+// Schnittlinie als dünne helle Wand in der 3D-Ansicht
+function cutWall3D(root, sd){
+  const D = 3, cx = sd.C[0], cz = -sd.C[1];
+  part(root, "Box", [2 * sd.half, D + 1, 0.03], mb3(0xffffff, 0.12), cx, (1 - D) / 2, cz, 0, Math.atan2(sd.n[1], sd.n[0]), 0).userData.cut = true;
 }
 
 function buildContent3D(site){
@@ -387,7 +574,9 @@ function buildContent3D(site){
 function sig3(site){
   return [site.id, site.name, site.sparte,
     machines.filter(m => loc(m) === site.id).map(m => [m.id, m.name, m.typ, m.status, m.reason].join("|")).join(";"),
-    site.id === "depot" ? "" : openNeeds(site.id).map(n => n.id + ":" + n.text).join(";"), needsOk].join("#");
+    site.id === "depot" ? "" : openNeeds(site.id).map(n => n.id + ":" + n.text).join(";"), needsOk,
+    v3 && (v3.under || v3.cut) ? [v3.under, v3.cut].concat(siteLeit(site).concat(siteRoads(site)).map(d => [d.id, d.kind, d.label, d.tiefe, d.durchmesser, d.material, d.breite,
+      JSON.stringify(d.querschnitt), JSON.stringify(d.geom.coordinates).length, JSON.stringify(d.geom.coordinates).slice(0, 80)].join("|"))).join(";") : ""].join("#");
 }
 
 function fill3D(site){
@@ -398,12 +587,18 @@ function fill3D(site){
   v.content = new THREE.Group();
   v.scene.add(v.content);
   const r = buildContent3D(site);
+  if(v.under) r.under = under3D(v.content, site);
+  if(v.cut){ showSection(site); cutWall3D(v.content, v.section); }
   v.blinkers.forEach(o => { o.visible = v.lastOn; });
   v.sig = sig3(site);
   v.dirty = true;
   $("v3Title").textContent = site.name + (site.sparte ? " · " + spartenText(site) : "");
   $("v3Info").textContent = (r.total === 1 ? "1 Maschine" : r.total + " Maschinen") + (r.total > r.shown ? " (" + r.shown + " davon gezeigt)" : "")
-    + (r.open ? " · " + r.open + " Bedarf offen" : "") + ". Ziehen: drehen · Mausrad oder zwei Finger: zoomen · Rechte Maustaste: verschieben";
+    + (r.open ? " · " + r.open + " Bedarf offen" : "")
+    + (r.under ? " · Untergrund: " + (r.under.total ? r.under.shown + " Leitungen und Schächte in eingetragener Tiefe" + (r.under.unknown ? " (" + r.under.unknown + " ohne Tiefe: 1 m angenommen, blass)" : "")
+      + (r.under.far ? ", " + r.under.far + " zu weit weg" : "") + ", Rohre mindestens 25 cm dick gezeigt, Lage aus der Zeichnung" : "keine Leitungen gezeichnet") : "")
+    + ". Ziehen: drehen · Mausrad oder zwei Finger: zoomen · Rechte Maustaste: verschieben";
+  $("v3Hint").hidden = !(v.under || v.cut);
   return r;
 }
 
@@ -457,7 +652,7 @@ async function open3D(id){
   controls.enableDamping = true; controls.maxPolarAngle = Math.PI / 2 - 0.05; controls.minDistance = 6; controls.maxDistance = 90;
 
   const v = v3 = { siteId:id, renderer, scene, camera, controls, canvas:renderer.domElement, geos:{}, mats:{}, own:[], keep:[], content:new THREE.Group(),
-    blinkers:[], sig:"", dirty:true, raf:0, lastOn:true,
+    blinkers:[], sig:"", dirty:true, raf:0, lastOn:true, under:false, cut:false, section:null,
     still: !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) };
   scene.add(v.content);
   const r = fill3D(site);
@@ -484,6 +679,8 @@ function close3D(){
   const v = v3;
   v3 = null;
   $("v3d").hidden = true;
+  $("v3Section").hidden = true; $("v3Section").innerHTML = ""; $("v3Hint").hidden = true;
+  ["v3Under", "v3Cut"].forEach(id => $(id).setAttribute("aria-pressed", "false"));
   if(!v) return;
   cancelAnimationFrame(v.raf);
   if(v.ro) v.ro.disconnect();
@@ -514,5 +711,16 @@ function update3D(){
   if(!alarm.hidden) alarm.textContent = ban.textContent;
 }
 $("v3Close").onclick = close3D;
+// Untergrund: Boden halb durchsichtig, Leitungen in ihrer Tiefe. Querschnitt: Schnitt durch die Strasse unter der Ansicht.
+function toggle3D(key, btn){
+  if(!v3) return;
+  v3[key] = !v3[key];
+  $(btn).setAttribute("aria-pressed", v3[key] ? "true" : "false");
+  if(key === "under") v3.controls.maxPolarAngle = v3.under ? Math.PI / 2 + 0.45 : Math.PI / 2 - 0.05;     // auch von unten ansehen
+  if(key === "cut" && !v3.cut){ $("v3Section").hidden = true; $("v3Section").innerHTML = ""; v3.section = null; }
+  const site = findSite(v3.siteId); if(site) fill3D(site);
+}
+$("v3Under").onclick = ()=>toggle3D("under", "v3Under");
+$("v3Cut").onclick = ()=>toggle3D("cut", "v3Cut");
 document.addEventListener("keydown", e=>{ if(e.key === "Escape" && v3) close3D(); });
 

@@ -490,10 +490,14 @@ function pointIconUrl(kind){
   const svg = sv("svg", { xmlns:SVGNS, width:40, height:40, viewBox:"0 0 40 40" });
   svg.appendChild(sv("circle", { cx:20, cy:20, r:16, fill:"#26303b", stroke:"#ffffff", "stroke-width":2.5 }));
   if(kind === "pfosten"){ svg.appendChild(sv("rect", { x:17, y:8, width:6, height:24, fill:"#f2f4f6" })); svg.appendChild(sv("rect", { x:17, y:12, width:6, height:4, fill:"#26303b" })); }
+  else if(kind === "schacht"){                                         // Schachtdeckel: Ring mit Gitter
+    svg.appendChild(sv("circle", { cx:20, cy:20, r:9, fill:"none", stroke:"#f2f4f6", "stroke-width":2.5 }));
+    [16, 20, 24].forEach(x => svg.appendChild(sv("line", { x1:x, y1:13, x2:x, y2:27, stroke:"#f2f4f6", "stroke-width":1.5 })));
+  }
   else svg.appendChild(sv("circle", { cx:20, cy:20, r:6, fill:"#f2f4f6" }));
   return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
 }
-const POINT_ICONS = ["pfosten"];
+const POINT_ICONS = ["pfosten", "schacht"];
 
 /* Fahrspuren aus OpenStreetMap (lanes, turn:lanes, Busspur, Velostreifen). Sie stehen nicht in den Kartenkacheln und werden
    wie die Zeichen über Overpass geholt (nur, wenn die Ebene an ist). Jede Spur ist hier 3 m breit (Annahme), Rechtsverkehr:
@@ -986,7 +990,7 @@ function addMapLayers(){
     layout:{ "line-cap":"round", "line-join":"round" },
     paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":["interpolate", ["linear"], ["zoom"], 14, 2, 19, 7] } });
   add({ id:"dr-leitung", type:"line", source:"drawings",
-    filter:["match", ["get", "kind"], ["wasser", "abwasser", "gas", "strom", "kabel"], true, false],
+    filter:["match", ["get", "kind"], DRAW_ORDER.filter(k => DRAW_KINDS[k].leitung && DRAW_KINDS[k].g === "line"), true, false],
     layout:{ "line-join":"round" },
     paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":3, "line-dasharray":[2, 1.2] } });
   add({ id:"site-line", type:"line", source:"site-areas", minzoom:13,
