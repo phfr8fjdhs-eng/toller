@@ -35,7 +35,7 @@ function loadDemo(){
   drawings = [
     D("z1", "s3", "abwasser", { type:"LineString", coordinates:[[8.8200, 47.2254], [8.8212, 47.2258], [8.8226, 47.2262]] }, "DN 300"),
     D("z2", "s3", "wasser", { type:"LineString", coordinates:[[8.8201, 47.2256], [8.8213, 47.2260], [8.8225, 47.2264]] }, "", { tiefe:1.2, durchmesser:150, material:"PE", werk:"Wasserversorgung" }),
-    D("z3", "s4", "baum", { type:"Point", coordinates:[8.8181, 47.2337] }, "Eiche"),
+    D("z3", "s4", "baum", { type:"Point", coordinates:[8.8181, 47.2337] }, "Eiche", { hoehe:14, krone:10 }),
     D("z4", "s4", "baum", { type:"Point", coordinates:[8.8190, 47.2338] }, "Eiche"),
     D("z5", "s4", "rasen", { type:"Polygon", coordinates:[[[8.8178, 47.2331], [8.8192, 47.2331], [8.8192, 47.2336], [8.8178, 47.2336], [8.8178, 47.2331]]] }, ""),
     D("z6", "s5", "bereich", { type:"Polygon", coordinates:[[[8.9214, 47.2402], [8.9228, 47.2402], [8.9230, 47.2410], [8.9214, 47.2410], [8.9214, 47.2402]]] }, "")
@@ -640,7 +640,8 @@ async function loadAll(){
     sb.from("machines").select("foto_pfad").limit(1),
     sb.from("drawings").select("richtung,zustand,notiz").limit(1),
     sb.from("drawings").select("breite,querschnitt").limit(1),
-    sb.from("drawings").select("tiefe,durchmesser,material,werk").limit(1)
+    sb.from("drawings").select("tiefe,durchmesser,material,werk").limit(1),
+    sb.from("drawings").select("hoehe,krone").limit(1)
   ]);
   const err = res[0].error || res[1].error || res[2].error;
   if(err){ toast("Laden fehlgeschlagen: " + err.message, true); return; }
@@ -656,6 +657,7 @@ async function loadAll(){
   attrOk = drawingsOk && !res[10].error;
   breiteOk = drawingsOk && !res[11].error;                            // ohne die Spalten: Strassen ohne Breite und Querschnitt
   leitOk = drawingsOk && !res[12].error;                              // ohne die Spalten: Leitungen ohne Tiefe, Durchmesser, Material und Werk
+  gartenOk = drawingsOk && !res[13].error;                            // ohne die Spalten: Bäume, Mauern und Flächen ohne Höhe und Krone
   seiteOk = drawingsOk && !res[7].error;                              // ohne Tabelle drawings: Liste mit Hinweis, alles andere läuft
   drawings = drawingsOk ? res[6].data.map(mapDrawing) : [];                               // ohne Spalte weitere_sparten: nur die Hauptsparte
   matsOk = !res[4].error;                                  // ohne Tabelle materials gehen Katalog und freie Eingabe trotzdem

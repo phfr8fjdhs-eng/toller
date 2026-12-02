@@ -6,7 +6,7 @@ function startDrawing(s, kind, label, extra){
   closeModal();
   extra = extra || {};
   drawState = { site:s.id, kind, label:label || "", pts:[], taps:[], manual:false, seite:"beide", err:"", richtung:"beide", zustand:extra.zustand || "", notiz:extra.notiz || "", sel:-1, hist:[],
-    smooth:false, breite:hasBreite(kind) ? numOrNull(extra.breite) : null, leit:isLeitung(kind) ? cleanLeit(extra) : null };
+    smooth:false, breite:hasBreite(kind) ? numOrNull(extra.breite) : null, leit:isLeitung(kind) ? cleanLeit(extra) : null, garten:cleanGarten(kind, extra) };
   $("drawBar").hidden = false; $("map").classList.add("picking");
   const c = siteCenter(s);
   flyCam(c, Math.max(lmap.getZoom(), 17), null, 900);
@@ -387,7 +387,7 @@ async function finishDrawing(){
     if(done || !cur) endDrawing(); else updateDrawing();
     return;
   }
-  const ok = await addDrawings(s, d.kind, geoms, d.label, d.seite, Object.assign({ richtung:d.richtung, zustand:d.zustand, notiz:d.notiz, breite:d.breite }, d.leit || {}));
+  const ok = await addDrawings(s, d.kind, geoms, d.label, d.seite, Object.assign({ richtung:d.richtung, zustand:d.zustand, notiz:d.notiz, breite:d.breite }, d.leit || {}, d.garten || {}));
   if(ok) endDrawing(); else updateDrawing();
 }
 

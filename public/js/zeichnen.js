@@ -17,6 +17,12 @@ const DRAW_KINDS = {
   meteor:  { t:"Meteorwasser", g:"line", color:"#5b6fd6", leitung:true },
   schutzrohr:{ t:"Schutzrohr", g:"line", color:"#c8b28a", leitung:true },
   hecke:   { t:"Hecke", g:"line", color:"#7d8f45" },
+  // Gartenbau: Mauer, Zaun, Treppe, Gartenweg (Linien), Bewässerung (Leitung), Teich, Beet, Böschung (Flächen)
+  mauer:   { t:"Mauer", g:"line", color:"#b5aea2" },
+  zaun:    { t:"Zaun", g:"line", color:"#8a6f4e" },
+  treppe:  { t:"Treppe", g:"line", color:"#c9c2b6", hint:"Von unten nach oben zeichnen." },
+  gartenweg:{ t:"Gartenweg", g:"line", color:"#c8b99a" },
+  bewaesserung:{ t:"Bewässerung", g:"line", color:"#7fb2d9", leitung:true },
   // Strassenausstattung: Fussgängerstreifen quer über die Fahrbahn zeichnen (weiss, nie gelb: Gelb ist die Statusfarbe "wartet")
   fussgaenger:{ t:"Fussgängerstreifen", g:"line", color:"#f4f4f2", hint:"Quer über die Fahrbahn zeichnen, von einem Rand zum anderen." },
   randstein:{ t:"Randstein", g:"line", color:"#d8d4cc" },
@@ -27,19 +33,24 @@ const DRAW_KINDS = {
   bereich: { t:"Baustellenbereich", g:"area" },
   rasen:   { t:"Rasen / Pflanzfläche", g:"area", color:"#8aa05a" },
   belag:   { t:"Belag", g:"area", color:"#a7b1bc" },
+  beet:    { t:"Beet", g:"area", color:"#8b6a4a" },
+  teich:   { t:"Teich", g:"area", color:"#4f86b5" },
+  boeschung:{ t:"Böschung", g:"area", color:"#a39361" },
   tempo30: { t:"Tempo-30-Zone", g:"area", color:"#5b7d9a" }
 };
-const DRAW_ORDER = ["erneuern","strasse","fussgaenger","randstein","leitplanke","wasser","abwasser","meteor","drainage","gas","fernwaerme","strom","kabel","schutzrohr","hecke",
-  "baum","pfosten","schacht","bereich","rasen","belag","tempo30"];
+const DRAW_ORDER = ["erneuern","strasse","fussgaenger","randstein","leitplanke","wasser","abwasser","meteor","drainage","gas","fernwaerme","strom","kabel","schutzrohr","bewaesserung",
+  "hecke","mauer","zaun","treppe","gartenweg","baum","pfosten","schacht","bereich","rasen","beet","teich","boeschung","belag","tempo30"];
 const LEITUNG_HINWEIS = "Gezeichnete Leitungen sind eine Skizze und ersetzen keinen Werkleitungsplan. Vor dem Graben Pläne einholen.";
 const mapDrawing = r => ({ id:r.id, site:r.site_id, kind:r.kind, geom:r.geom, label:r.label || "", seite:r.seite || "beide",
   richtung:r.richtung || "beide", zustand:r.zustand || "", notiz:r.notiz || "", by:r.author || "", createdBy:r.created_by, at:r.created_at,
   breite:numOrNull(r.breite), querschnitt:cleanQuerschnitt(r.querschnitt),
-  tiefe:numOrNull(r.tiefe), durchmesser:numOrNull(r.durchmesser), material:r.material || "", werk:r.werk || "" });
+  tiefe:numOrNull(r.tiefe), durchmesser:numOrNull(r.durchmesser), material:r.material || "", werk:r.werk || "",
+  hoehe:numOrNull(r.hoehe), krone:numOrNull(r.krone) });
 let seiteOk = true;    // false, wenn die Spalte drawings.seite noch fehlt (schema.sql erneut ausführen)
 let attrOk = true;     // false, wenn richtung/zustand/notiz und das Bearbeiten noch fehlen (schema.sql erneut ausführen)
 let breiteOk = true;   // false, wenn breite/querschnitt noch fehlen (schema.sql erneut ausführen)
 let leitOk = true;     // false, wenn tiefe/durchmesser/material/werk noch fehlen (schema.sql erneut ausführen)
+let gartenOk = true;   // false, wenn hoehe/krone noch fehlen (schema.sql erneut ausführen)
 const numOrNull = v => v == null || v === "" || !isFinite(Number(v)) ? null : Number(v);
 
 /* Strassen: Breite der Fahrbahn (Meter) und Querschnitt. Der Querschnitt nennt je Seite (links/rechts in Zeichnungsrichtung)
@@ -78,6 +89,23 @@ const hasLeit = d => d.tiefe != null || d.durchmesser != null || !!d.material ||
 const fmtTiefe = t => String(t).replace(".", ",") + " m tief";
 const leitExtra = d => isLeitung(d.kind) ? (d.durchmesser != null ? " · Ø " + d.durchmesser + " mm" : "") + (d.tiefe != null ? " · " + fmtTiefe(d.tiefe) : "") : "";
 const leitText = d => [d.material ? "Material: " + d.material : "", d.werk ? "Werk: " + d.werk : ""].filter(Boolean).join(" · ");
+/* Höhe (m): Baum, Mauer, Zaun (Höhe), Treppe (Höhenunterschied), Flächen (+ Aufschüttung, − Aushub). Krone (m): nur Baum.
+   Von Hand eingetragen, keine Vermessung. Ohne Angabe: Baum 8 m hoch mit 5 m Krone, Mauer 1 m, Zaun 1.2 m, Treppe 1 m (Symbol). */
+const HOEHE_KINDS = { baum:"baum", mauer:"pos", zaun:"pos", treppe:"pos", rasen:"area", belag:"area", beet:"area", teich:"area", boeschung:"area" };
+const hasHoehe = kind => !!HOEHE_KINDS[kind];
+function cleanGarten(kind, o){
+  const t = HOEHE_KINDS[kind]; let h = numOrNull(o.hoehe), k = numOrNull(o.krone);
+  if(!t) return { hoehe:null, krone:null };
+  if(h != null && (t === "area" ? (h === 0 || h < -30 || h > 30) : (h <= 0 || h > 60))) h = null;
+  if(t !== "baum" || k == null || k < 0.5 || k > 40) k = null;
+  return { hoehe:h == null ? null : Math.round(h * 100) / 100, krone:k == null ? null : Math.round(k * 10) / 10 };
+}
+const fmtNum = v => String(Math.round(v * 100) / 100).replace(".", ",");
+function gartenExtra(d){
+  const t = HOEHE_KINDS[d.kind]; if(!t) return "";
+  if(t === "area") return d.hoehe > 0 ? " · Aufschüttung " + fmtNum(d.hoehe) + " m" : d.hoehe < 0 ? " · Aushub " + fmtNum(-d.hoehe) + " m" : "";
+  return (d.hoehe != null ? " · " + fmtNum(d.hoehe) + (d.kind === "treppe" ? " m Höhenunterschied" : " m hoch") : "") + (d.krone != null ? " · Krone " + fmtNum(d.krone) + " m" : "");
+}
 const UPDATE_HINWEIS = "Das braucht ein Datenbank-Update: schema.sql im Supabase SQL Editor noch einmal ausführen.";
 // Zustand einer Zeichnung (frei wählbar, später änderbar) und Fahrtrichtung einer gezeichneten Strasse
 const ZUSTAND = { "":"keine Angabe", neu:"neu", bestand:"bestehend", erneuern:"wird erneuert", rueckbau:"Rückbau" };
@@ -85,7 +113,7 @@ const hasDir = kind => kind === "strasse" || kind === "erneuern";
 function dirNames(pts){ const n = sideNames(pts); return { hin:n.rechts.replace("Fahrtrichtung", "Einbahn Richtung"), her:n.links.replace("Fahrtrichtung", "Einbahn Richtung") }; }
 const dirOf = d => hasDir(d.kind) && (d.richtung === "hin" || d.richtung === "her") && d.geom && d.geom.type === "LineString" ? dirNames(d.geom.coordinates)[d.richtung] : "";
 // Zusatz hinter der Art: "neu · nur Fahrtrichtung Osten · Einbahn Richtung Osten · DN 150"
-const drawingExtra = d => (d.zustand && ZUSTAND[d.zustand] ? " · " + ZUSTAND[d.zustand] : "") + (sideOf(d) ? " · nur " + sideOf(d) : "") + (dirOf(d) ? " · " + dirOf(d) : "") + leitExtra(d) + (d.label ? " · " + d.label : "");
+const drawingExtra = d => (d.zustand && ZUSTAND[d.zustand] ? " · " + ZUSTAND[d.zustand] : "") + (sideOf(d) ? " · nur " + sideOf(d) : "") + (dirOf(d) ? " · " + dirOf(d) : "") + leitExtra(d) + gartenExtra(d) + (d.label ? " · " + d.label : "");
 
 /* Welche Fahrtrichtung ist "links" bzw. "rechts" einer Linie (von Anfang zu Ende)? Rechtsverkehr: auf der rechten Seite
    fährt man in Zeichnungsrichtung, auf der linken entgegen. Für "nur Fahrtrichtung Osten" usw. */
@@ -141,11 +169,13 @@ async function addDrawings(s, kind, geoms, label, seite, extra){
   const more = richtung !== "beide" || zustand || notiz;
   const br = hasBreite(kind) ? numOrNull(extra.breite) : null, breite = br != null && br >= 1 && br <= 40 ? Math.round(br * 10) / 10 : null;
   const leit = isLeitung(kind) ? cleanLeit(extra) : cleanLeit({}), withLeit = hasLeit(leit);
+  const gart = cleanGarten(kind, extra), withGarten = gart.hoehe != null || gart.krone != null;
   if(!geoms.length) return false;
   if(!LIVE){
-    geoms.forEach(g => drawings.push(Object.assign({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, breite, querschnitt:null, by:"Demo", createdBy:"demo", at:new Date().toISOString() }, leit)));
+    geoms.forEach(g => drawings.push(Object.assign({ id:"zn" + (++localId), site:s.id, kind, geom:g, label, seite, richtung, zustand, notiz, breite, querschnitt:null, by:"Demo", createdBy:"demo", at:new Date().toISOString() }, leit, gart)));
   }else{
     if(withLeit && !leitOk){ toast("Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS, true); return false; }
+    if(withGarten && !gartenOk){ toast("Höhe und Krone: " + UPDATE_HINWEIS, true); return false; }
     if(!drawingsOk){ toast("Nicht gespeichert: Datenbank-Update nötig (schema.sql erneut ausführen).", true); return false; }
     if(seite !== "beide" && !seiteOk){ toast("Nur eine Strassenseite braucht ein Datenbank-Update (schema.sql erneut ausführen).", true); return false; }
     if(more && !attrOk){ toast("Zustand, Fahrtrichtung und Notiz: " + UPDATE_HINWEIS, true); return false; }
@@ -156,6 +186,7 @@ async function addDrawings(s, kind, geoms, label, seite, extra){
       if(more){ row.richtung = richtung; row.zustand = zustand; row.notiz = notiz; }
       if(breite != null) row.breite = breite;
       if(withLeit) Object.assign(row, leit);
+      if(withGarten) Object.assign(row, gart);
       return row; })).select();
     if(r.error){ toast("Zeichnung konnte nicht gespeichert werden: " + r.error.message, true); return false; }
     r.data.forEach(row => upsertDrawing(mapDrawing(row)));
@@ -176,6 +207,7 @@ async function updateDrawingRow(d, patch){
   const leitKeys = ["tiefe", "durchmesser", "material", "werk"].some(x => x in patch);
   if(!isLeitung(patch.kind || d.kind)){ if(patch.kind || leitKeys) Object.assign(patch, cleanLeit({})); }      // Tiefe usw. gibt es nur bei Leitungen und Schächten
   else if(leitKeys) Object.assign(patch, cleanLeit(Object.assign({}, d, patch)));
+  if(patch.kind || "hoehe" in patch || "krone" in patch) Object.assign(patch, cleanGarten(patch.kind || d.kind, Object.assign({ hoehe:d.hoehe, krone:d.krone }, patch)));   // nur, wo es zur Art passt
   if(LIVE){
     if(!attrOk){ toast("Bearbeiten: " + UPDATE_HINWEIS, true); return false; }
     if(!breiteOk){
@@ -185,6 +217,10 @@ async function updateDrawingRow(d, patch){
     if(!leitOk){
       if(hasLeit(cleanLeit(patch))){ toast("Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS, true); return false; }
       ["tiefe", "durchmesser", "material", "werk"].forEach(x => { delete patch[x]; });
+    }
+    if(!gartenOk){
+      if(patch.hoehe != null || patch.krone != null){ toast("Höhe und Krone: " + UPDATE_HINWEIS, true); return false; }
+      delete patch.hoehe; delete patch.krone;
     }
     const r = await sb.from("drawings").update(patch).eq("id", d.id).select();
     if(r.error){ toast("Ändern fehlgeschlagen: " + r.error.message, true); return false; }
@@ -216,6 +252,29 @@ function leitFields(box, pre, d){
       if(t.value !== "" && (tv == null || tv < 0 || tv > 30)){ toast("Tiefe: zwischen 0 und 30 m.", true); return null; }
       if(dm.value !== "" && (dv == null || dv < 10 || dv > 5000)){ toast("Durchmesser: zwischen 10 und 5000 mm.", true); return null; }
       return cleanLeit({ tiefe:tv, durchmesser:dv, material:ma.value, werk:wk.value });
+    } };
+}
+// Felder Höhe und Krone (Bäume, Mauern, Zäune, Treppen, Flächen). show(kind) passt Beschriftung und Sichtbarkeit an.
+function gartenFields(box, pre, d){
+  d = d || {};
+  const h = input("number", d.hoehe != null ? String(d.hoehe) : "", pre + "Hoehe"); h.step = "0.1"; h.min = "-30"; h.max = "60";
+  const hf = field("Höhe in m", h); box.appendChild(hf);
+  const k = input("number", d.krone != null ? String(d.krone) : "", pre + "Krone"); k.step = "0.5"; k.min = "0.5"; k.max = "40"; k.placeholder = "z. B. 6";
+  const kf = field("Kronendurchmesser in m (nur Bäume)", k); box.appendChild(kf);
+  const lab = hf.querySelector("label") || hf.firstChild;
+  return { hoehe:h, krone:k,
+    show(kind){
+      const t = HOEHE_KINDS[kind];
+      hf.hidden = !t; kf.hidden = t !== "baum";
+      if(lab) lab.textContent = t === "area" ? "Höhe in m: plus = Aufschüttung, minus = Aushub (z. B. -1.5)" : kind === "treppe" ? "Höhenunterschied in m (unten bis oben)" : "Höhe in m";
+      h.placeholder = t === "area" ? "z. B. 0.5 oder -1.5" : t === "baum" ? "z. B. 12" : "z. B. 1.2";
+    },
+    read(kind){
+      const t = HOEHE_KINDS[kind], hv = numOrNull(h.value), kv = numOrNull(k.value);
+      if(!t) return { hoehe:null, krone:null };
+      if(h.value !== "" && (hv == null || (t === "area" ? (hv === 0 || hv < -30 || hv > 30) : (hv <= 0 || hv > 60)))){ toast(t === "area" ? "Höhe: zwischen -30 und 30 m, nicht 0." : "Höhe: grösser als 0 und höchstens 60 m.", true); return null; }
+      if(t === "baum" && k.value !== "" && (kv == null || kv < 0.5 || kv > 40)){ toast("Kronendurchmesser: zwischen 0.5 und 40 m.", true); return null; }
+      return cleanGarten(kind, { hoehe:hv, krone:kv });
     } };
 }
 // Fenster "Bearbeiten": alle Angaben einer Zeichnung, dazu der Knopf, um den Verlauf auf der Karte zu ändern
@@ -277,13 +336,17 @@ function modalEditDrawing(d){
   body.appendChild(qsWrap);
   const leitWrap = el("div"), lf = leitFields(leitWrap, "ed", d);
   body.appendChild(leitWrap);
-  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; qsWrap.hidden = !(line && hasBreite(kindSel.value)); leitWrap.hidden = !isLeitung(kindSel.value); };
+  const gWrap = el("div"), gf = gartenFields(gWrap, "ed", d);
+  body.appendChild(gWrap);
+  const show = ()=>{ dirWrap.hidden = !hasDir(kindSel.value); sideWrap.hidden = kindSel.value !== "erneuern"; qsWrap.hidden = !(line && hasBreite(kindSel.value)); leitWrap.hidden = !isLeitung(kindSel.value);
+    gWrap.hidden = !hasHoehe(kindSel.value); gf.show(kindSel.value); };
   kindSel.onchange = show; show();
   const note = input("text", d.notiz || "", "edNotiz"); note.maxLength = 200; note.placeholder = "z. B. Material, Durchmesser, Tiefe, Termin";
   body.appendChild(field("Notiz", note));
   if(DRAW_KINDS[d.kind] && DRAW_KINDS[d.kind].leitung) body.appendChild(el("div", "warn", LEITUNG_HINWEIS));
   if(LIVE && !attrOk) body.appendChild(el("div", "warn", "Bearbeiten: " + UPDATE_HINWEIS));
   else if(LIVE && !leitOk && isLeitung(d.kind)) body.appendChild(el("div", "warn", "Tiefe, Durchmesser, Material und Werk: " + UPDATE_HINWEIS));
+  else if(LIVE && !gartenOk && hasHoehe(d.kind)) body.appendChild(el("div", "warn", "Höhe und Krone: " + UPDATE_HINWEIS));
   const row = el("div", "inforow");
   const save = el("button", "primary", "Speichern"); save.type = "button"; save.id = "edSave";
   save.onclick = async ()=>{
@@ -301,6 +364,11 @@ function modalEditDrawing(d){
       const lv = lf.read();
       if(!lv){ save.disabled = false; return; }
       if(hasLeit(lv) || hasLeit(d)) Object.assign(patch, lv);
+    }
+    if(hasHoehe(kind)){
+      const gv = gf.read(kind);
+      if(!gv){ save.disabled = false; return; }
+      if(gv.hoehe != null || gv.krone != null || d.hoehe != null || d.krone != null) Object.assign(patch, gv);
     }
     const ok = await updateDrawingRow(d, patch);
     if(ok) closeModal(); else save.disabled = false;
@@ -415,6 +483,13 @@ function modalDraw(s){
   leitBox.appendChild(el("summary", "", "Leitungen und Schacht: Tiefe, Durchmesser, Material, Werk (freiwillig)"));
   const lf = leitFields(leitBox, "draw");
   body.appendChild(leitBox);
+  const gBox = el("details", "leitbox"); gBox.id = "drawGartenBox";
+  gBox.appendChild(el("summary", "", "Bäume, Mauern, Zäune, Treppen und Flächen: Höhe, Krone (freiwillig)"));
+  const gf = gartenFields(gBox, "draw");
+  gf.show("baum");
+  const gHint = el("div", "muted", "Flächen: plus = Aufschüttung, minus = Aushub. Treppe: Höhenunterschied. Krone nur bei Bäumen.");
+  gBox.appendChild(gHint);
+  body.appendChild(gBox);
   body.appendChild(el("div", "empty", "Bei Strassen wählst du nach dem Zeichnen die Fahrtrichtung. Querschnitt (Trottoir, Velostreifen, Grünstreifen) und alles andere lässt sich später unter \"Bearbeiten\" ändern."));
   const groups = [["Auf der echten Strasse (Linie folgt der Strasse)", "snap"], ["Linien (Strasse / Weg rastet auf Strassen der Karte ein)", "line"], ["Punkte (mehrere nacheinander möglich)", "point"], ["Flächen", "area"]];
   groups.forEach(([title, g])=>{
@@ -426,8 +501,8 @@ function modalDraw(s){
       if(k === "bereich") sw.style.border = "2px solid var(--muted)";
       b.appendChild(sw); b.appendChild(el("span", "", DRAW_KINDS[k].t));
       b.onclick = ()=>{
-        const lv = isLeitung(k) ? lf.read() : {};
-        if(lv) startDrawing(s, k, lab.value, Object.assign({ zustand:zu.value, notiz:note.value, breite:br.value }, lv));
+        const lv = isLeitung(k) ? lf.read() : {}, gv = lv && hasHoehe(k) ? gf.read(k) : {};
+        if(lv && gv) startDrawing(s, k, lab.value, Object.assign({ zustand:zu.value, notiz:note.value, breite:br.value }, lv, gv));
       };
       wrap.appendChild(b);
     });

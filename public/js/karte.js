@@ -461,8 +461,41 @@ const DRAW3D = {
     for(let s0 = 0.25; s0 < L && s0 < 60; s0 += 1){ const part = subXY(T.P, s0, Math.min(L, s0 + 0.5)); if(part.length >= 2) push(stripRing(T, -2, 2, part), 0, 0.06, "#f4f4f2"); }
   },
   pfosten:(d, c, push)=>{ [[0, 0.72, "#f2f4f6"], [0.72, 0.9, "#26303b"], [0.9, 1.0, "#f2f4f6"]].forEach(([b, t, col]) => push(blockRing(c, -0.06, 0.06, -0.06, 0.06, 0), b, t, col)); },
-  tempo30:(d, ring, push)=>{ const c = ring[0]; push(blockRing(c, -0.04, 0.04, -0.04, 0.04, 0), 0, 2.2, "#7d8792"); push(blockRing(c, -0.35, 0.35, -0.03, 0.03, 0), 2.0, 2.75, "#f2f4f6"); }
+  tempo30:(d, ring, push)=>{ const c = ring[0]; push(blockRing(c, -0.04, 0.04, -0.04, 0.04, 0), 0, 2.2, "#7d8792"); push(blockRing(c, -0.35, 0.35, -0.03, 0.03, 0), 2.0, 2.75, "#f2f4f6"); },
+  // Gartenbau: Baum in eingetragener Höhe und Krone, Mauer, Zaun (Pfosten alle 2.5 m, zwei Latten), Treppe (Stufen von etwa 17 cm,
+  // von unten nach oben gezeichnet), Gartenweg 1.2 m, Teich mit Steinrand, Flächen mit Höhe (Aufschüttung als Block, Böschung abgestuft,
+  // Aushub als dunkle Fläche: die Karte kann nicht unter den Boden zeichnen, die Tiefe steht in der Schrift)
+  baum:(d, c, push) => treeParts(d.hoehe, d.krone).forEach(p => push(roundRing(c, p.r), p.z[0], p.z[1], p.c)),
+  mauer:(d, T, push) => push(stripRing(T, -0.15, 0.15), 0, d.hoehe > 0 ? d.hoehe : 1, "#b5aea2"),
+  zaun:(d, T, push)=>{
+    const h = d.hoehe > 0 ? d.hoehe : 1.2, L = pathLen(T.P);
+    for(let m = 0; m <= L && m < 1000; m += 2.5){ const at = alongXY(T.P, Math.max(0.01, Math.min(m, L - 0.01))); if(at) push(blockRing(T.back(at.p), -0.05, 0.05, -0.05, 0.05, at.rot), 0, h, "#6f5a42"); }
+    push(stripRing(T, -0.02, 0.02), h * 0.78, h * 0.86, "#8a6f4e"); push(stripRing(T, -0.02, 0.02), h * 0.3, h * 0.38, "#8a6f4e");
+  },
+  treppe:(d, T, push)=>{
+    const h = d.hoehe > 0 ? d.hoehe : 1, L = pathLen(T.P), n = Math.max(1, Math.min(60, Math.round(h / 0.17)));
+    for(let i = 0; i < n; i++){ const part = subXY(T.P, L * i / n, L * (i + 1) / n); if(part.length >= 2) push(stripRing(T, -0.75, 0.75, part), 0, h * (i + 1) / n, i % 2 ? "#c9c2b6" : "#bdb6aa"); }
+  },
+  gartenweg:(d, T, push) => push(stripRing(T, -0.6, 0.6), 0, 0.03, "#c8b99a"),
+  teich:(d, ring, push)=>{
+    const T = toXY(ring), h = d.hoehe;
+    if(h > 0) push(ring, 0, h, "#4f86b5"); else push(ring, 0, 0.02, h < 0 ? "#3b5f80" : "#4f86b5");
+    push(stripRing(T, -0.2, 0.2), 0, (h > 0 ? h : 0) + 0.15, "#9a948a");
+  },
+  rasen:(d, ring, push) => areaHoehe(d, ring, push, "#7f9a52"),
+  beet:(d, ring, push) => areaHoehe(d, ring, push, "#8b6a4a"),
+  belag:(d, ring, push) => areaHoehe(d, ring, push, "#a7b1bc"),
+  boeschung:(d, ring, push) => areaHoehe(d, ring, push, "#a39361", true)
 };
+function areaHoehe(d, ring, push, color, steps){
+  const h = d.hoehe;
+  if(!h) return;                                                       // ohne Höhe flach (Fläche auf der Karte genügt)
+  if(h < 0){ push(ring, 0, 0.02, "#4a4239"); push(stripRing(toXY(ring), -0.1, 0.1), 0, 0.06, "#8a7a62"); return; }
+  if(!steps){ push(ring, 0, h, color); return; }
+  // Böschung: vier Stufen, jede näher zur Mitte (etwa wie ein Hang)
+  const cx = ring.reduce((a, p) => a + p[0], 0) / ring.length, cy = ring.reduce((a, p) => a + p[1], 0) / ring.length;
+  for(let i = 0; i < 4; i++){ const f = 1 - i * 0.2; push(ring.map(p => [cx + (p[0] - cx) * f, cy + (p[1] - cy) * f]), h * i / 4, h * (i + 1) / 4, color); }
+}
 // Neu rechnen nur, wenn sich eine dieser Zeichnungen geändert hat (render läuft oft)
 let draw3dLast = "";
 function draw3dKey(){
@@ -789,6 +822,7 @@ const osmModeled = i => !!i.ks && i.id !== "bus" && i.ks.every(k => OSM3D[k]);
 function osmIconRange(){
   if(!lmap || !mapReady || !lmap.setLayerZoomRange) return;
   INFOS.filter(osmModeled).forEach(i => { if(lmap.getLayer("osm-" + i.id)) lmap.setLayerZoomRange("osm-" + i.id, Math.min(i.z, 16), is3D ? 17 : 24); });
+  if(lmap.getLayer("dr-tree")) lmap.setLayerZoomRange("dr-tree", 14, is3D ? 17 : 24);   // gezeichnete Bäume stehen nah als 3D-Modell
 }
 function osmLayers(font){
   return INFOS.filter(i => i.ks).map(i=>{
@@ -939,8 +973,8 @@ function addMapLayers(){
   addHatch();
   lmap.addSource("drawings", { type:"geojson", data:drawingGeo() });
   const dop = (on) => ["case", ["get", "dim"], 0.2, on];
-  add({ id:"dr-belag", type:"fill", source:"drawings", filter:["==", ["get", "kind"], "belag"],
-    paint:{ "fill-color":["get", "color"], "fill-opacity":dop(0.3) } });
+  add({ id:"dr-belag", type:"fill", source:"drawings", filter:["match", ["get", "kind"], ["belag", "beet", "teich", "boeschung"], true, false],
+    paint:{ "fill-color":["get", "color"], "fill-opacity":dop(["case", ["==", ["get", "kind"], "teich"], 0.55, 0.3]) } });
   add({ id:"dr-rasen", type:"fill", source:"drawings", filter:["==", ["get", "kind"], "rasen"],
     paint:{ "fill-pattern":"hatch-rasen", "fill-opacity":dop(1) } });
   add({ id:"dr-area-line", type:"line", source:"drawings", filter:["==", ["geometry-type"], "Polygon"],
@@ -986,7 +1020,7 @@ function addMapLayers(){
     paint:{ "line-color":"#26303b", "line-width":zebW, "line-opacity":dop(0.9) } });
   add({ id:"dr-zebra-w", type:"line", source:"drawings", maxzoom:16, filter:["==", ["get", "kind"], "fussgaenger"],
     paint:{ "line-color":"#f4f4f2", "line-width":zebW, "line-dasharray":[0.125, 0.125], "line-opacity":dop(1) } });
-  add({ id:"dr-line", type:"line", source:"drawings", filter:["match", ["get", "kind"], ["hecke", "randstein", "leitplanke"], true, false],
+  add({ id:"dr-line", type:"line", source:"drawings", filter:["match", ["get", "kind"], ["hecke", "randstein", "leitplanke", "mauer", "zaun", "treppe", "gartenweg"], true, false],
     layout:{ "line-cap":"round", "line-join":"round" },
     paint:{ "line-color":["get", "color"], "line-opacity":dop(1), "line-width":["interpolate", ["linear"], ["zoom"], 14, 2, 19, 7] } });
   add({ id:"dr-leitung", type:"line", source:"drawings",

@@ -458,6 +458,52 @@ out=$(as_user $U3 "update public.drawings set kind='gas' where id='$LTG' returni
 expect_eq "Leitung: Art wechseln auf andere Leitung behält die Angaben" "gas" "$(echo "$out" | tail -1)"
 out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','drainage','$LINE',1);")
 expect "Leitung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
+# Gartenbau: Mauer, Zaun, Treppe, Gartenweg, Bewässerung (Linien), Beet, Teich, Böschung (Flächen), Höhe und Krone
+for K in mauer zaun treppe gartenweg bewaesserung; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE') returning kind;")
+  expect_eq "Gartenbau: $K als Linie" "$K" "$(echo "$out" | tail -1)"
+done
+for K in beet teich boeschung; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$AREA') returning kind;")
+  expect_eq "Gartenbau: $K als Fläche" "$K" "$(echo "$out" | tail -1)"
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE');")
+  expect "Gartenbau: $K als Linie wird abgelehnt" "violates check constraint" "$out"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','mauer','$AREA');")
+expect "Gartenbau: Mauer als Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe,krone) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',12.5,8) returning hoehe||'|'||krone;")
+expect_eq "Gartenbau: Baum mit Höhe und Krone" "12.50|8.0" "$(echo "$out" | tail -1)"
+GBAUM=$($P -c "select id from public.drawings where kind='baum' and krone=8 limit 1")
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','mauer','$LINE',1.2) returning hoehe;")
+expect_eq "Gartenbau: Mauer mit Höhe" "1.20" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','boeschung','$AREA',-1.5) returning hoehe;")
+expect_eq "Gartenbau: Aushub als negative Höhe" "-1.50" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','rasen','$AREA',0.8) returning hoehe;")
+expect_eq "Gartenbau: Aufschüttung als positive Höhe" "0.80" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','mauer','$LINE',-1);")
+expect "Gartenbau: negative Höhe an einer Mauer wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','beet','$AREA',0);")
+expect "Gartenbau: Höhe 0 an einer Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',61);")
+expect "Gartenbau: Baum über 60 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','wasser','$LINE',1);")
+expect "Gartenbau: Höhe an einer Leitung wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','bereich','$AREA',1);")
+expect "Gartenbau: Höhe am Baustellenbereich wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,krone) values ('$DSITE','hecke','$LINE',2);")
+expect "Gartenbau: Krone an einer Hecke wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,krone) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',0.2);")
+expect "Gartenbau: Krone unter 0.5 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser) values ('$DSITE','bewaesserung','$LINE',0.3,25) returning tiefe||'|'||durchmesser;")
+expect_eq "Gartenbau: Bewässerung mit Tiefe und Durchmesser (wie Leitungen)" "0.30|25" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "update public.drawings set hoehe=15, krone=10 where id='$GBAUM' returning hoehe||'|'||krone;")
+expect_eq "Gartenbau: Zeichner ändert Höhe und Krone" "15.00|10.0" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set hoehe=3 where id='$GBAUM' returning id;")
+expect_not "Gartenbau: anderer Mitarbeiter kann die Höhe nicht ändern" "$GBAUM" "$out"
+out=$(as_user $U3 "update public.drawings set kind='pfosten' where id='$GBAUM';")
+expect "Gartenbau: Art wechseln auf Pfosten geht nur ohne Höhe und Krone" "violates check constraint" "$out"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','mauer','$LINE');")
+expect "Gartenbau: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
 out=$(as_user $U4 "delete from public.drawings where id='$DRW' returning id;")
 expect_not "Zeichnung: anderer Mitarbeiter kann fremde Zeichnung nicht löschen" "$DRW" "$out"
 out=$(as_user $U3 "delete from public.drawings where id='$DRW' returning id;")

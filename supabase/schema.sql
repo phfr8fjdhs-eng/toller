@@ -165,6 +165,10 @@ alter table public.drawings drop constraint if exists drawings_material_check;
 alter table public.drawings add constraint drawings_material_check check (length(material) <= 40);
 alter table public.drawings drop constraint if exists drawings_werk_check;
 alter table public.drawings add constraint drawings_werk_check check (length(werk) <= 60);
+-- Gartenbau: Höhe in Metern (Baum, Mauer, Zaun, Treppe = Höhe bzw. Höhenunterschied; Flächen: plus = Aufschüttung, minus = Aushub)
+-- und Kronendurchmesser in Metern (nur Baum). Von Hand eingetragen, keine Vermessung (drawings_hoehe_check weiter unten).
+alter table public.drawings add column if not exists hoehe numeric(5,2);
+alter table public.drawings add column if not exists krone numeric(4,1);
 
 -- ---------------------------------------------------------------- Hilfsfunktionen
 
@@ -211,7 +215,8 @@ begin
   if k in ('baum', 'pfosten', 'schacht') then
     return t = 'Point' and public.drawing_pos_ok(c);
   elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke',
-              'fussgaenger', 'randstein', 'leitplanke', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr') then
+              'fussgaenger', 'randstein', 'leitplanke', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr',
+              'bewaesserung', 'mauer', 'zaun', 'treppe', 'gartenweg') then
     if t is distinct from 'LineString' then return false; end if;
     n := jsonb_array_length(c);
     if n < 2 or n > 500 then return false; end if;
@@ -219,7 +224,7 @@ begin
       if not public.drawing_pos_ok(p) then return false; end if;
     end loop;
     return true;
-  elsif k in ('bereich', 'rasen', 'belag', 'tempo30') then
+  elsif k in ('bereich', 'rasen', 'belag', 'tempo30', 'beet', 'teich', 'boeschung') then
     if t is distinct from 'Polygon' or jsonb_array_length(c) <> 1 then return false; end if;
     ring := c->0;
     if jsonb_typeof(ring) <> 'array' then return false; end if;
@@ -370,7 +375,14 @@ alter table public.drawings add constraint drawings_strasse_check check ((breite
 -- Tiefe, Durchmesser, Material und Werk gibt es nur bei Leitungen und Schächten
 alter table public.drawings drop constraint if exists drawings_leitung_check;
 alter table public.drawings add constraint drawings_leitung_check check ((tiefe is null and durchmesser is null and material = '' and werk = '')
-  or kind in ('wasser', 'abwasser', 'gas', 'strom', 'kabel', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr', 'schacht'));
+  or kind in ('wasser', 'abwasser', 'gas', 'strom', 'kabel', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr', 'schacht', 'bewaesserung'));
+-- Höhe nur bei Baum, Mauer, Zaun, Treppe (über 0 bis 60 m) und Flächen (-30 bis 30 m, nicht 0); Krone nur beim Baum (0.5 bis 40 m)
+alter table public.drawings drop constraint if exists drawings_hoehe_check;
+alter table public.drawings add constraint drawings_hoehe_check check (hoehe is null
+  or (kind in ('baum', 'mauer', 'zaun', 'treppe') and hoehe > 0 and hoehe <= 60)
+  or (kind in ('rasen', 'belag', 'beet', 'teich', 'boeschung') and hoehe <> 0 and hoehe between -30 and 30));
+alter table public.drawings drop constraint if exists drawings_krone_check;
+alter table public.drawings add constraint drawings_krone_check check (krone is null or (kind = 'baum' and krone between 0.5 and 40));
 
 create or replace function public.drawings_stamp()
 returns trigger
@@ -676,7 +688,7 @@ grant select on public.downtimes to authenticated;
 grant select, insert, delete on public.drawings to authenticated;
 revoke update, truncate on public.drawings from authenticated;
 -- Bearbeiten nur dieser Spalten (Baustelle, Zeichner und Zeit bleiben fest, zusätzlich sichert der Trigger drawings_stamp)
-grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt, tiefe, durchmesser, material, werk) on public.drawings to authenticated;
+grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt, tiefe, durchmesser, material, werk, hoehe, krone) on public.drawings to authenticated;
 grant execute on function public.is_approved(), public.is_admin() to authenticated;
 
 -- ---------------------------------------------------------------- Echtzeit

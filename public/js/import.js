@@ -98,10 +98,11 @@ function parseDxf(text){
 }
 
 // Vorschlag für die Art aus dem Namen der Ebene oder der Eigenschaft kind/art
-var IMP_GUESS = [[/fernw/i, "fernwaerme"], [/meteor|regenw|sauberw/i, "meteor"], [/drain/i, "drainage"], [/abw|kanal|schmutz|mischw/i, "abwasser"],
+var IMP_GUESS = [[/bew(ä|ae)sser/i, "bewaesserung"], [/fernw/i, "fernwaerme"], [/meteor|regenw|sauberw/i, "meteor"], [/drain/i, "drainage"], [/abw|kanal|schmutz|mischw/i, "abwasser"],
   [/schutzr|rohrbl|leerr/i, "schutzrohr"], [/schacht|kontrollsch/i, "schacht"], [/wasser|trinkw/i, "wasser"], [/gas/i, "gas"],
   [/strom|elektr|niederspan|mittelspan/i, "strom"], [/kabel|tele|swisscom|glasf|lwl/i, "kabel"], [/baum|b(ä|ae)ume/i, "baum"], [/hecke/i, "hecke"],
-  [/strasse|strass/i, "strasse"], [/rasen|pflanz/i, "rasen"], [/belag/i, "belag"], [/bereich|perimeter/i, "bereich"]];
+  [/mauer/i, "mauer"], [/zaun/i, "zaun"], [/treppe/i, "treppe"], [/teich|biotop/i, "teich"], [/beet/i, "beet"], [/b(ö|oe)schung/i, "boeschung"],
+  [/strasse|strass/i, "strasse"], [/gartenweg|fussweg|gehweg/i, "gartenweg"], [/rasen|pflanz/i, "rasen"], [/belag/i, "belag"], [/bereich|perimeter/i, "bereich"]];
 function impKinds(geo){
   return DRAW_ORDER.filter(function(k){ var g = DRAW_KINDS[k].g; return geo === "area" ? g === "area" || g === "line" : g === geo; }).filter(function(k){ return k !== "erneuern"; });
 }
