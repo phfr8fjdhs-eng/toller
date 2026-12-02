@@ -29,7 +29,8 @@ Eine Störung erscheint als rotes Banner und blinkende Maschine. Es gibt bewusst
 - Admin: Im Fenster "Neue Baustelle" kannst du den Text einer Offerte oder Beschreibung einfügen. Du bekommst einen Vorschlag für Name, Sparte, Ort auf der Karte und Bedarf. Du prüfst und speicherst. Preise werden nicht übernommen und der Text wird nicht gespeichert (PDF: Text kopieren)
 
 ## Ordner
-- `public/index.html`: die ganze Seite
+- `public/index.html`: Aufbau der Seite und Aussehen (HTML und CSS)
+- `public/js/`: die Programmteile als normale Skripte ohne Build-Schritt (`basis.js`, `datenbank.js`, `zeichnen.js`, `oberflaeche.js`, `start.js`; nur im Modus 3D nachgeladen: `karte.js`, `karte-zeichnen.js`, `drei.js`)
 - `public/config.js`: Einstellungen (Supabase-Adresse, anon-Key, Werkhof)
 - `public/materialien.js`: Materialkatalog für "Material fehlt" (Vorschlagsliste, bitte an die Firma anpassen)
 - `supabase/schema.sql`: Tabellen und Zugriffsregeln; `supabase/beispieldaten.sql`: optionale Beispieldaten

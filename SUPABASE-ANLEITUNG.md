@@ -122,7 +122,7 @@ alter table public.machines drop column if exists tank;
 - Datenschutz: Die Daten liegen in der gewählten Region bei Supabase. Kläre das intern ab, bevor echte Daten hineinkommen.
 - Passwort vergessen: Aktuell gibt es dafür noch keinen Knopf in der Seite. Ein Admin kann in Supabase unter
   **Authentication, Users** ein neues Passwort setzen.
-- Neue Funktionen (Wartung, Fotos) brauchen ein erneutes Ausführen von `schema.sql`. Bis dahin läuft die Seite weiter, zeigt aber diese Funktionen nicht oder mit einem Hinweis.
+- Neue Funktionen (Wartung, Fotos, Breite und Querschnitt von Strassen, Angaben an Leitungen, Höhe und Krone im Gartenbau, Standort der Maschinen) brauchen ein erneutes Ausführen von `schema.sql`. Bis dahin läuft die Seite weiter, zeigt aber diese Funktionen nicht oder mit einem Hinweis.
 - Excel-Anbindung ist noch nicht gebaut. Sie kommt später als eigener Schritt (siehe `CLAUDE.md`).
 
 ## Wenn etwas nicht klappt

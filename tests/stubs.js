@@ -1,5 +1,20 @@
 // Ersatz fuer Supabase und MapLibre, nur fuer Tests
 (function(){
+  // Art -> erlaubte Geometrie, wie public.drawing_ok in supabase/schema.sql
+  const DRAW_G = { baum:"Point", pfosten:"Point",
+    strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString",
+    fussgaenger:"LineString", randstein:"LineString", leitplanke:"LineString",
+    bereich:"Polygon", rasen:"Polygon", belag:"Polygon", tempo30:"Polygon",
+    fernwaerme:"LineString", drainage:"LineString", meteor:"LineString", schutzrohr:"LineString", schacht:"Point",
+    bewaesserung:"LineString", mauer:"LineString", zaun:"LineString", treppe:"LineString", gartenweg:"LineString",
+    beet:"Polygon", teich:"Polygon", boeschung:"Polygon" };
+  // wie drawings_leitung_check: Tiefe, Durchmesser, Material und Werk nur bei Leitungen und Schaechten
+  const LEIT_K = ["wasser", "abwasser", "gas", "strom", "kabel", "fernwaerme", "drainage", "meteor", "schutzrohr", "schacht", "bewaesserung"];
+  // wie drawings_hoehe_check und drawings_krone_check
+  const H_POS = ["baum", "mauer", "zaun", "treppe"], H_AREA = ["rasen", "belag", "beet", "teich", "boeschung"];
+  const leitBad = r => (!LEIT_K.includes(r.kind) && ((r.tiefe != null) || (r.durchmesser != null) || !!r.material || !!r.werk))
+    || (r.hoehe != null && !((H_POS.includes(r.kind) && r.hoehe > 0 && r.hoehe <= 60) || (H_AREA.includes(r.kind) && r.hoehe !== 0 && r.hoehe >= -30 && r.hoehe <= 30)))
+    || (r.krone != null && !(r.kind === "baum" && r.krone >= 0.5 && r.krone <= 40));
   // ---- Audio: die Seite darf nie einen Ton erzeugen (es gibt keinen Alarmton)
   window.__audio = 0;
   window.AudioContext = window.webkitAudioContext = function(){ window.__audio++; };
@@ -53,9 +68,17 @@
         sources:{ openmaptiles:{ type:"vector" } } }; };
       const paints = window.__paints = [];
       this.addLayer = function(l){ layers[l.id] = l; }; this.getLayer = function(id){ return layers[id]; };
+      this.setLayerZoomRange = function(id, mn, mx){ if(layers[id]){ layers[id].minzoom = mn; layers[id].maxzoom = mx; } };
       this.setPaintProperty = function(id, k, v){ if(layers[id]) layers[id].paint[k] = v; else paints.push([id, k, v]); };
       // Strassennetz der Kartendaten (fuer "Strasse erneuern"), im Test gesetzt
-      this.querySourceFeatures = function(src, o){ return o && o.sourceLayer === "transportation" ? (window.__mapRoads || []) : []; };
+      this.querySourceFeatures = function(src, o){
+        window.__qsf = (window.__qsf || []).concat([src + ":" + (o && o.sourceLayer)]);
+        if(src === "swisstopo") return o && o.sourceLayer === "building" ? (window.__chHouses || []) : o && o.sourceLayer === "transportation" ? (window.__chRoads || []) : [];
+        if(o && o.sourceLayer === "building") return window.__osmHouses || [];
+        return o && o.sourceLayer === "transportation" ? (window.__mapRoads || []) : []; };
+      this.removeLayer = function(id){ delete layers[id]; };
+      this.removeSource = function(id){ delete data[id]; delete srcs[id]; };
+      this.isSourceLoaded = function(id){ return id in data; };
       this.getCenter = function(){ return { lng:8.85, lat:47.235 }; };
       this.getPitch = function(){ return 55; }; this.getBearing = function(){ return -15; };
       this.queryRenderedFeatures = function(){ return window.__mapHit || []; };
@@ -123,6 +146,19 @@
     else { r.reported_by = null; r.reported_name = ""; r.reported_at = null; }
   }
 
+  // Wie der Trigger machines_pos: Standort gehoert zur Baustelle, Name und Zeit setzt die Datenbank, hoechstens 3 km von der Baustelle
+  function posStamp(r, old){
+    if(r.site_id == null || (old && r.site_id !== old.site_id)){ r.pos_lat = null; r.pos_lng = null; }
+    if(r.pos_lat == null) r.pos_lat = null;
+    if(r.pos_lng == null) r.pos_lng = null;
+    if(old && r.pos_lat === old.pos_lat && r.pos_lng === old.pos_lng){ r.pos_name = old.pos_name || ""; r.pos_at = old.pos_at || null; return null; }
+    if(r.pos_lat == null){ r.pos_name = ""; r.pos_at = null; return null; }
+    const s = db.sites.find(x => x.id === r.site_id);
+    if(!s || Math.abs(r.pos_lat - s.lat) * 110574 > 3000 || Math.abs(r.pos_lng - s.lng) * 111320 * Math.cos(s.lat * Math.PI / 180) > 3000)
+      return "Standort zu weit von der Baustelle entfernt (über 3 km)";
+    r.pos_name = (me() || {}).name || ""; r.pos_at = new Date().toISOString();
+    return null;
+  }
   // Wie der Trigger downtimes_track: die Datenbank schreibt den Verlauf der Stoerungen, nie die Seite
   function track(nw, old, op){
     const id = (nw || old).id, bad = x => x === "waiting" || x === "broken";
@@ -167,10 +203,20 @@
         if(this.op === "select" && /stunden/.test(this.cols || "")) return colErr;
         if((this.op === "insert" || this.op === "update") && this.row && ("stunden" in this.row || "service_stunden" in this.row)) return colErr;
       }
+      if(db.noPosCol && this.t === "machines"){
+        const colErr = { data:null, error:{ code:"42703", message:"column machines.pos_lat does not exist" } };
+        if(this.op === "select" && /pos_lat/.test(this.cols || "")) return colErr;
+        if((this.op === "insert" || this.op === "update") && this.row && "pos_lat" in this.row) return colErr;
+      }
       if(db.noFotoCol && this.t === "machines"){
         const colErr = { data:null, error:{ code:"42703", message:"column machines.foto_pfad does not exist" } };
         if(this.op === "select" && /foto_pfad/.test(this.cols || "")) return colErr;
         if((this.op === "insert" || this.op === "update") && this.row && "foto_pfad" in this.row) return colErr;
+      }
+      // Alte Datenbank ohne neuere Spalten an drawings (schema.sql noch nicht erneut ausgefuehrt), z. B. db.noDrawCols = ["breite", "querschnitt"]
+      if(db.noDrawCols && this.t === "drawings"){
+        const bad = db.noDrawCols.find(c => (this.op === "select" && new RegExp("\\b" + c + "\\b").test(this.cols || "")) || ((this.op === "insert" || this.op === "update") && this.row && [].concat(this.row).some(r => c in r)));
+        if(bad) return { data:null, error:{ code:"42703", message:"column drawings." + bad + " does not exist" } };
       }
       if(this.t === "machines" && (this.op === "update" || this.op === "insert") && this.row && this.row.foto_pfad && !/^[0-9a-f-]{36}\/[0-9]{10,16}\.jpg$/.test(this.row.foto_pfad))
         return { data:null, error:{ message:"new row for relation \"machines\" violates check constraint \"machines_foto_check\"" } };
@@ -192,11 +238,12 @@
             if(row.name.length < 2 || row.name.length > 60) return { data:null, error:{ message:"violates check constraint" } };
             if(T.some(x => x.name.toLowerCase() === row.name.toLowerCase())) return { data:null, error:{ code:"23505", message:"duplicate key value violates unique constraint" } };
           }
-          if(this.t === "machines") stamp(row, null);
+          if(this.t === "machines"){ stamp(row, null); const pe = posStamp(row, null); if(pe) return { data:null, error:{ message:pe } }; }
           if(this.t === "drawings"){                                          // wie der Trigger drawings_stamp und die Pruefung
             row.author = me().name; row.created_by = me().id;
-            const ok = { baum:"Point", strasse:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" }[row.kind];
+            const ok = DRAW_G[row.kind];
             if(!row.geom || row.geom.type !== ok) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
+            if(leitBad(row)) return { data:null, error:{ message:"new row violates check constraint drawings_leitung_check" } };
           }
           made.push(row);
         }
@@ -209,12 +256,14 @@
         if(this.t === "drawings"){                                          // wie die Regel drawings_update: Zeichner oder Admin, Geometrie muss passen
           if(db.noAttrCol) return { data:null, error:{ message:"permission denied for table drawings" } };
           rows = rows.filter(r => admin() || r.created_by === (me() || {}).id);
-          const okT = { baum:"Point", strasse:"LineString", erneuern:"LineString", wasser:"LineString", abwasser:"LineString", gas:"LineString", strom:"LineString", kabel:"LineString", hecke:"LineString", bereich:"Polygon", rasen:"Polygon", belag:"Polygon" };
-          for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } }; }
-          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
+          const okT = DRAW_G;
+          for(const r of rows){ const k = this.row.kind || r.kind, g = this.row.geom || r.geom; if(g.type !== okT[k]) return { data:null, error:{ message:"new row violates check constraint drawings_geom_ok" } };
+            if(leitBad(Object.assign({}, r, this.row))) return { data:null, error:{ message:"new row violates check constraint drawings_leitung_check" } }; }
+          const keep = {}; ["kind", "geom", "label", "seite", "richtung", "zustand", "notiz", "breite", "querschnitt", "tiefe", "durchmesser", "material", "werk", "hoehe", "krone"].forEach(c => { if(c in this.row) keep[c] = this.row[c]; });
           this.row = keep;
         }
-        rows.forEach(r => { const old = Object.assign({}, r); Object.assign(r, this.row); if(this.t === "machines"){ stamp(r, old); track(r, old, "update"); } emit(this.t, "UPDATE", r, old); });
+        if(this.t === "machines") for(const r of rows){ const pe = posStamp(Object.assign({}, r, this.row), r); if(pe) return { data:null, error:{ message:pe } }; }
+        rows.forEach(r => { const old = Object.assign({}, r); Object.assign(r, this.row); if(this.t === "machines"){ stamp(r, old); posStamp(r, old); track(r, old, "update"); } emit(this.t, "UPDATE", r, old); });
         if(this.one) return rows.length === 1 ? { data:rows[0], error:null } : { data:null, error:{ message:"JSON object requested, multiple (or no) rows returned" } };
         return { data:rows, error:null };
       }

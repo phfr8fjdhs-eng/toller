@@ -75,6 +75,16 @@ alter table public.machines add column if not exists service_termin    date;
 alter table public.machines add column if not exists foto_pfad text;
 alter table public.machines drop constraint if exists machines_foto_check;
 alter table public.machines add constraint machines_foto_check check (foto_pfad is null or foto_pfad ~ '^[0-9a-f-]{36}/[0-9]{10,16}\.jpg$');
+-- Standort einer Maschine auf der Baustelle: von Hand auf der Karte gesetzt (kein GPS, keine Ortung, keine Personen).
+-- Leer = automatisch angeordnet. Name und Zeit setzt der Trigger machines_pos, der den Standort auch löscht, wenn die Maschine
+-- die Baustelle wechselt oder in den Werkhof kommt, und nur Standorte bis 3 km vom Punkt der Baustelle annimmt.
+alter table public.machines add column if not exists pos_lat  double precision;
+alter table public.machines add column if not exists pos_lng  double precision;
+alter table public.machines add column if not exists pos_name text not null default '';
+alter table public.machines add column if not exists pos_at   timestamptz;
+alter table public.machines drop constraint if exists machines_pos_check;
+alter table public.machines add constraint machines_pos_check check ((pos_lat is null and pos_lng is null)
+  or (pos_lat between -90 and 90 and pos_lng between -180 and 180));
 alter table public.machines drop constraint if exists machines_wartung_check;
 alter table public.machines add constraint machines_wartung_check check (
   stunden between 0 and 999999 and service_stunden between 0 and 999999
@@ -145,6 +155,30 @@ alter table public.drawings drop constraint if exists drawings_zustand_check;
 alter table public.drawings add constraint drawings_zustand_check check (zustand in ('', 'neu', 'bestand', 'erneuern', 'rueckbau'));
 alter table public.drawings drop constraint if exists drawings_notiz_check;
 alter table public.drawings add constraint drawings_notiz_check check (length(notiz) <= 200);
+-- Strassen: Breite der Fahrbahn in Metern (leer = 6 m) und Querschnitt (Teile je Seite vom Rand der Fahrbahn nach aussen,
+-- z. B. {"links":[{"t":"trottoir","b":2}],"rechts":[{"t":"velo","b":1.5},{"t":"gruen","b":1}]}). Prüfung weiter unten (querschnitt_ok).
+alter table public.drawings add column if not exists breite numeric(4,1);
+alter table public.drawings add column if not exists querschnitt jsonb;
+alter table public.drawings drop constraint if exists drawings_breite_check;
+alter table public.drawings add constraint drawings_breite_check check (breite is null or (breite >= 1 and breite <= 40));
+-- Leitungen und Schächte: Tiefe ab Terrain in Metern, Durchmesser in mm, Material und Werk (Eigentümer). Von Hand eingetragen
+-- oder importiert, keine Messung. Nur bei Leitungen und Schächten erlaubt (drawings_leitung_check weiter unten).
+alter table public.drawings add column if not exists tiefe numeric(4,2);
+alter table public.drawings add column if not exists durchmesser integer;
+alter table public.drawings add column if not exists material text not null default '';
+alter table public.drawings add column if not exists werk text not null default '';
+alter table public.drawings drop constraint if exists drawings_tiefe_check;
+alter table public.drawings add constraint drawings_tiefe_check check (tiefe is null or (tiefe >= 0 and tiefe <= 30));
+alter table public.drawings drop constraint if exists drawings_durchmesser_check;
+alter table public.drawings add constraint drawings_durchmesser_check check (durchmesser is null or (durchmesser >= 10 and durchmesser <= 5000));
+alter table public.drawings drop constraint if exists drawings_material_check;
+alter table public.drawings add constraint drawings_material_check check (length(material) <= 40);
+alter table public.drawings drop constraint if exists drawings_werk_check;
+alter table public.drawings add constraint drawings_werk_check check (length(werk) <= 60);
+-- Gartenbau: Höhe in Metern (Baum, Mauer, Zaun, Treppe = Höhe bzw. Höhenunterschied; Flächen: plus = Aufschüttung, minus = Aushub)
+-- und Kronendurchmesser in Metern (nur Baum). Von Hand eingetragen, keine Vermessung (drawings_hoehe_check weiter unten).
+alter table public.drawings add column if not exists hoehe numeric(5,2);
+alter table public.drawings add column if not exists krone numeric(4,1);
 
 -- ---------------------------------------------------------------- Hilfsfunktionen
 
@@ -170,7 +204,7 @@ as $$
   end;
 $$;
 
--- Passt die Geometrie zur Art? Baum = Punkt, Linien = 2 bis 500 Punkte, Flächen = ein geschlossener Ring mit 3 bis 500 Ecken
+-- Passt die Geometrie zur Art? Baum und Pfosten = Punkt, Linien = 2 bis 500 Punkte, Flächen = ein geschlossener Ring mit 3 bis 500 Ecken
 create or replace function public.drawing_ok(k text, g jsonb)
 returns boolean
 language plpgsql immutable
@@ -188,9 +222,11 @@ begin
   t := g->>'type';
   c := g->'coordinates';
   if c is null or jsonb_typeof(c) <> 'array' then return false; end if;
-  if k = 'baum' then
+  if k in ('baum', 'pfosten', 'schacht') then
     return t = 'Point' and public.drawing_pos_ok(c);
-  elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke') then
+  elsif k in ('strasse', 'erneuern', 'wasser', 'abwasser', 'gas', 'strom', 'kabel', 'hecke',
+              'fussgaenger', 'randstein', 'leitplanke', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr',
+              'bewaesserung', 'mauer', 'zaun', 'treppe', 'gartenweg') then
     if t is distinct from 'LineString' then return false; end if;
     n := jsonb_array_length(c);
     if n < 2 or n > 500 then return false; end if;
@@ -198,7 +234,7 @@ begin
       if not public.drawing_pos_ok(p) then return false; end if;
     end loop;
     return true;
-  elsif k in ('bereich', 'rasen', 'belag') then
+  elsif k in ('bereich', 'rasen', 'belag', 'tempo30', 'beet', 'teich', 'boeschung') then
     if t is distinct from 'Polygon' or jsonb_array_length(c) <> 1 then return false; end if;
     ring := c->0;
     if jsonb_typeof(ring) <> 'array' then return false; end if;
@@ -309,6 +345,55 @@ create trigger sites_sparten_trg
 alter table public.drawings drop constraint if exists drawings_geom_ok;
 alter table public.drawings add constraint drawings_geom_ok check (public.drawing_ok(kind, geom));
 
+-- Querschnitt einer Strasse: nur die Schlüssel links/rechts, je höchstens 6 Teile {t, b}, t = trottoir, velo oder gruen,
+-- b = Breite 0.2 bis 15 m. Geprüft der Reihe nach (nie ein Fehler, nur wahr oder falsch).
+create or replace function public.querschnitt_ok(q jsonb)
+returns boolean
+language plpgsql immutable
+set search_path = public
+as $$
+declare
+  side text;
+  arr jsonb;
+  e jsonb;
+begin
+  if q is null then return true; end if;
+  if jsonb_typeof(q) <> 'object' then return false; end if;
+  if octet_length(q::text) > 2000 then return false; end if;
+  if (q - 'links' - 'rechts') <> '{}'::jsonb then return false; end if;
+  foreach side in array array['links', 'rechts'] loop
+    arr := q->side;
+    if arr is null then continue; end if;
+    if jsonb_typeof(arr) <> 'array' then return false; end if;
+    if jsonb_array_length(arr) > 6 then return false; end if;
+    for e in select value from jsonb_array_elements(arr) loop
+      if jsonb_typeof(e) <> 'object' then return false; end if;
+      if (e - 't' - 'b') <> '{}'::jsonb then return false; end if;
+      if (e->>'t') is null or (e->>'t') not in ('trottoir', 'velo', 'gruen') then return false; end if;
+      if jsonb_typeof(e->'b') is distinct from 'number' then return false; end if;
+      if (e->>'b')::numeric < 0.2 or (e->>'b')::numeric > 15 then return false; end if;
+    end loop;
+  end loop;
+  return true;
+end;
+$$;
+alter table public.drawings drop constraint if exists drawings_querschnitt_ok;
+alter table public.drawings add constraint drawings_querschnitt_ok check (public.querschnitt_ok(querschnitt));
+-- Breite und Querschnitt gibt es nur bei Strassen
+alter table public.drawings drop constraint if exists drawings_strasse_check;
+alter table public.drawings add constraint drawings_strasse_check check ((breite is null and querschnitt is null) or kind in ('strasse', 'erneuern'));
+-- Tiefe, Durchmesser, Material und Werk gibt es nur bei Leitungen und Schächten
+alter table public.drawings drop constraint if exists drawings_leitung_check;
+alter table public.drawings add constraint drawings_leitung_check check ((tiefe is null and durchmesser is null and material = '' and werk = '')
+  or kind in ('wasser', 'abwasser', 'gas', 'strom', 'kabel', 'fernwaerme', 'drainage', 'meteor', 'schutzrohr', 'schacht', 'bewaesserung'));
+-- Höhe nur bei Baum, Mauer, Zaun, Treppe (über 0 bis 60 m) und Flächen (-30 bis 30 m, nicht 0); Krone nur beim Baum (0.5 bis 40 m)
+alter table public.drawings drop constraint if exists drawings_hoehe_check;
+alter table public.drawings add constraint drawings_hoehe_check check (hoehe is null
+  or (kind in ('baum', 'mauer', 'zaun', 'treppe') and hoehe > 0 and hoehe <= 60)
+  or (kind in ('rasen', 'belag', 'beet', 'teich', 'boeschung') and hoehe <> 0 and hoehe between -30 and 30));
+alter table public.drawings drop constraint if exists drawings_krone_check;
+alter table public.drawings add constraint drawings_krone_check check (krone is null or (kind = 'baum' and krone between 0.5 and 40));
+
 create or replace function public.drawings_stamp()
 returns trigger
 language plpgsql security definer
@@ -319,6 +404,8 @@ declare
 begin
   new.label := left(regexp_replace(trim(coalesce(new.label, '')), '\s+', ' ', 'g'), 60);
   new.notiz := left(regexp_replace(trim(coalesce(new.notiz, '')), '\s+', ' ', 'g'), 200);
+  new.material := left(regexp_replace(trim(coalesce(new.material, '')), '\s+', ' ', 'g'), 40);
+  new.werk := left(regexp_replace(trim(coalesce(new.werk, '')), '\s+', ' ', 'g'), 60);
   if tg_op = 'UPDATE' then
     -- Beim Bearbeiten bleiben Baustelle, Zeichner und Zeitpunkt, wie sie waren
     new.site_id := old.site_id; new.author := old.author; new.created_by := old.created_by; new.created_at := old.created_at;
@@ -372,6 +459,48 @@ drop trigger if exists machines_stamp_trg on public.machines;
 create trigger machines_stamp_trg
   before insert or update on public.machines
   for each row execute function public.machines_stamp();
+
+-- Standort einer Maschine: gehört zur Baustelle. Wechsel der Baustelle oder Werkhof = gelöscht. Neuer Standort = aktuelle Person
+-- und Zeit, sonst bleiben Name und Zeit, wie sie waren (die Seite kann sie nicht setzen). Nur bis 3 km vom Punkt der Baustelle.
+create or replace function public.machines_pos()
+returns trigger
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  who text;
+  s record;
+begin
+  if new.site_id is null or (tg_op = 'UPDATE' and new.site_id is distinct from old.site_id) then
+    new.pos_lat := null; new.pos_lng := null;
+  end if;
+  if (new.pos_lat is null) <> (new.pos_lng is null) then
+    raise exception 'Standort braucht Breiten- und Längengrad' using errcode = 'check_violation';
+  end if;
+  if tg_op = 'UPDATE' and new.pos_lat is not distinct from old.pos_lat and new.pos_lng is not distinct from old.pos_lng then
+    new.pos_name := old.pos_name; new.pos_at := old.pos_at;
+    return new;
+  end if;
+  if new.pos_lat is null then
+    new.pos_name := ''; new.pos_at := null;
+    return new;
+  end if;
+  select lat, lng into s from public.sites where id = new.site_id;
+  if not found or abs(new.pos_lat - s.lat) * 110574 > 3000
+     or abs(new.pos_lng - s.lng) * 111320 * cos(radians(s.lat)) > 3000 then
+    raise exception 'Standort zu weit von der Baustelle entfernt (über 3 km)' using errcode = 'check_violation';
+  end if;
+  select coalesce(nullif(trim(name), ''), email, '') into who from public.profiles where id = auth.uid();
+  new.pos_name := left(coalesce(who, ''), 60);
+  new.pos_at := now();
+  return new;
+end;
+$$;
+
+drop trigger if exists machines_pos_trg on public.machines;
+create trigger machines_pos_trg
+  before insert or update on public.machines
+  for each row execute function public.machines_pos();
 
 -- Eigene Materialien: Name der schreibenden Person setzt die Datenbank, Leerzeichen werden bereinigt
 create or replace function public.materials_stamp()
@@ -611,7 +740,7 @@ grant select on public.downtimes to authenticated;
 grant select, insert, delete on public.drawings to authenticated;
 revoke update, truncate on public.drawings from authenticated;
 -- Bearbeiten nur dieser Spalten (Baustelle, Zeichner und Zeit bleiben fest, zusätzlich sichert der Trigger drawings_stamp)
-grant update (kind, geom, label, seite, richtung, zustand, notiz) on public.drawings to authenticated;
+grant update (kind, geom, label, seite, richtung, zustand, notiz, breite, querschnitt, tiefe, durchmesser, material, werk, hoehe, krone) on public.drawings to authenticated;
 grant execute on function public.is_approved(), public.is_admin() to authenticated;
 
 -- ---------------------------------------------------------------- Echtzeit

@@ -1,7 +1,7 @@
 import re
 import os
 from playwright.sync_api import sync_playwright
-import json
+import json, math
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 URL = "file://" + os.path.join(os.path.dirname(DIR), "public", "index.html")
@@ -301,6 +301,14 @@ with sync_playwright() as p:
     wr = pg.locator("#detail .drow", has_text="Wasserleitung · neu · Hauptleitung")
     wr.locator("button.danger").click(); wr.locator("button.danger").click(); pg.wait_for_timeout(300)
     check("Live: eigene Zeichnung loeschen entfernt sie in der Datenbank", pg.evaluate("window.__db.drawings.length") == 0)
+    pg.click("#drawBtn"); pg.fill("#drawBreite", "7"); pg.click("#dk-strasse")
+    pg.evaluate("__mapClick(47.2271, 8.8404)"); pg.evaluate("__mapClick(47.2275, 8.8410)"); pg.click("#drawDone"); pg.wait_for_timeout(300)
+    srow = [r for r in pg.evaluate("window.__db.drawings") if r["kind"] == "strasse"]
+    check("Live: Strasse mit Breite in der Datenbank", len(srow) == 1 and srow[0]["breite"] == 7, str(srow))
+    pg.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); pg.click("#qs-rechts-add"); pg.click("#edSave"); pg.wait_for_timeout(300)
+    srow = [r for r in pg.evaluate("window.__db.drawings") if r["kind"] == "strasse"]
+    check("Live: Querschnitt in der Datenbank", srow[0]["querschnitt"] == {"links": [], "rechts": [{"t": "trottoir", "b": 2}]} and "Trottoir 2 m" in pg.inner_text("#detail"), str(srow[0].get("querschnitt")))
+    sr = pg.locator("#detail .drow", has_text="Strasse / Weg"); sr.locator("button.danger").click(); sr.locator("button.danger").click(); pg.wait_for_timeout(300)
 
     # Baustelle ueber Kartenklick
     pg.click("#addSiteBtn"); pg.fill("#f-name", "Park Nord")
@@ -914,6 +922,69 @@ with sync_playwright() as p:
     oc.click("#spartenBtn"); oc.select_option("#f-sparte", "tief"); oc.click("#spSave"); oc.wait_for_timeout(300)
     check("Alte DB: Hauptsparte aendern geht weiter", oc.evaluate("window.__db.sites.find(s => s.name === 'Ohne Spalte').sparte") == "tief" and oc.locator("#modal").count() == 0)
     check("Alte DB: ohne Tabelle drawings steht ein Hinweis, die Seite laeuft weiter", "Zeichnen braucht ein Datenbank-Update" in oc.inner_text("#detail"))
+    ob = new_page(b, True); ob.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noDrawCols=['breite','querschnitt'];")
+    ob.goto(URL + "?modus=3d"); ob.wait_for_timeout(800)
+    ob.click("#drawBtn"); ob.fill("#drawBreite", "7"); ob.click("#dk-strasse"); ob.evaluate("__mapClick(47.23, 8.83)"); ob.evaluate("__mapClick(47.231, 8.831)"); ob.click("#drawDone"); ob.wait_for_timeout(300)
+    check("Alte DB: Strasse mit Breite ohne Spalte -> Hinweis, nichts gespeichert", "Datenbank-Update" in ob.inner_text("#toast") and len(ob.evaluate("window.__db.drawings")) == 0 and ob.locator("#drawBar").is_visible())
+    ob.click("#drawCancel"); ob.click("#drawBtn"); ob.click("#dk-strasse"); ob.evaluate("__mapClick(47.23, 8.83)"); ob.evaluate("__mapClick(47.231, 8.831)"); ob.click("#drawDone"); ob.wait_for_timeout(300)
+    check("Alte DB: Strasse ohne Breite wird gespeichert", len(ob.evaluate("window.__db.drawings")) == 1)
+    ob.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); ob.fill("#edNotiz", "Belag"); ob.click("#edSave"); ob.wait_for_timeout(300)
+    check("Alte DB: Bearbeiten ohne Breite geht weiter", ob.evaluate("window.__db.drawings[0].notiz") == "Belag" and ob.locator("#modal").count() == 0)
+    ob.locator("#detail .drow", has_text="Strasse / Weg").locator("button", has_text="Bearbeiten").click(); ob.click("#qs-rechts-add"); ob.click("#edSave"); ob.wait_for_timeout(300)
+    check("Alte DB: Querschnitt ohne Spalte -> Hinweis zum Datenbank-Update", "Datenbank-Update" in ob.inner_text("#toast") and ob.locator("#modal").count() == 1)
+    lv = new_page(b, True); lv.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}};")
+    lv.goto(URL + "?modus=3d"); lv.wait_for_timeout(800)
+    lv.click("#drawBtn"); lv.click("#drawLeitBox summary"); lv.fill("#drawTiefe", "1.5"); lv.fill("#drawDurchmesser", "125"); lv.fill("#drawMaterial", "PE"); lv.click("#dk-meteor")
+    lv.evaluate("__mapClick(47.23, 8.83)"); lv.evaluate("__mapClick(47.231, 8.831)"); lv.click("#drawDone"); lv.wait_for_timeout(300)
+    dr = lv.evaluate("window.__db.drawings")
+    check("Live Leitung: Meteorwasser mit Tiefe, Durchmesser, Material in der Datenbank", len(dr) == 1 and dr[0]["kind"] == "meteor" and dr[0]["tiefe"] == 1.5 and dr[0]["durchmesser"] == 125 and dr[0]["material"] == "PE", str(dr))
+    lv.locator("#detail .drow", has_text="Meteorwasser").locator("button", has_text="Bearbeiten").click(); lv.fill("#edTiefe", "1.8"); lv.click("#edSave"); lv.wait_for_timeout(300)
+    check("Live Leitung: Tiefe bearbeitet", lv.evaluate("window.__db.drawings[0].tiefe") == 1.8 and lv.locator("#modal").count() == 0)
+    lv.evaluate("window.__db.drawings.push({id:'x9', site_id:'a', kind:'hecke', geom:{type:'LineString',coordinates:[[8.83,47.23],[8.831,47.231]]}, label:'', created_by:'u1', author:'Chef', created_at:new Date().toISOString()}); loadAll()"); lv.wait_for_timeout(400)
+    lv.evaluate("updateDrawingRow(drawings.find(d => d.id === 'x9'), { tiefe:2 })"); lv.wait_for_timeout(300)
+    check("Live Leitung: Tiefe an einer Hecke gibt es nicht (Seite schickt nichts Falsches)", lv.evaluate("window.__db.drawings.find(d => d.id === 'x9').tiefe") in (None, ))
+    ol = new_page(b, True); ol.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noDrawCols=['tiefe','durchmesser','material','werk'];")
+    ol.goto(URL + "?modus=3d"); ol.wait_for_timeout(800)
+    ol.click("#drawBtn"); ol.click("#drawLeitBox summary"); ol.fill("#drawTiefe", "1"); ol.click("#dk-wasser"); ol.evaluate("__mapClick(47.23, 8.83)"); ol.evaluate("__mapClick(47.231, 8.831)"); ol.click("#drawDone"); ol.wait_for_timeout(300)
+    check("Alte DB: Leitung mit Tiefe ohne Spalte -> Hinweis, nichts gespeichert", "Datenbank-Update" in ol.inner_text("#toast") and len(ol.evaluate("window.__db.drawings")) == 0)
+    ol.click("#drawCancel"); ol.click("#drawBtn"); ol.click("#dk-wasser"); ol.evaluate("__mapClick(47.23, 8.83)"); ol.evaluate("__mapClick(47.231, 8.831)"); ol.click("#drawDone"); ol.wait_for_timeout(300)
+    check("Alte DB: Leitung ohne Tiefe wird gespeichert, Bearbeiten geht weiter", len(ol.evaluate("window.__db.drawings")) == 1)
+    ol.locator("#detail .drow", has_text="Wasserleitung").locator("button", has_text="Bearbeiten").click(); ol.fill("#edNotiz", "alt"); ol.click("#edSave"); ol.wait_for_timeout(300)
+    check("Alte DB: Notiz einer Leitung ohne die neuen Spalten aendern", ol.evaluate("window.__db.drawings[0].notiz") == "alt" and ol.locator("#modal").count() == 0, ol.inner_text("#toast"))
+    lv.click("#drawBtn"); lv.click("#drawGartenBox summary"); lv.fill("#drawHoehe", "9.5"); lv.fill("#drawKrone", "6"); lv.click("#dk-baum")
+    lv.evaluate("__mapClick(47.2305, 8.8305)"); lv.click("#drawDone"); lv.wait_for_timeout(300)
+    gt = [d for d in lv.evaluate("window.__db.drawings") if d["kind"] == "baum"]
+    check("Live Gartenbau: Baum mit Hoehe und Krone in der Datenbank", len(gt) == 1 and gt[0]["hoehe"] == 9.5 and gt[0]["krone"] == 6, str(gt))
+    lv.evaluate("updateDrawingRow(drawings.find(d => d.id === 'x9'), { hoehe:2 })"); lv.wait_for_timeout(300)
+    check("Live Gartenbau: Hoehe an einer Hecke gibt es nicht (Seite schickt nichts Falsches)", lv.evaluate("window.__db.drawings.find(d => d.id === 'x9').hoehe") in (None, ))
+    og = new_page(b, True); og.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noDrawCols=['hoehe','krone'];")
+    og.goto(URL + "?modus=3d"); og.wait_for_timeout(800)
+    og.click("#drawBtn"); og.click("#drawGartenBox summary"); og.fill("#drawHoehe", "10"); og.click("#dk-baum"); og.evaluate("__mapClick(47.23, 8.83)"); og.click("#drawDone"); og.wait_for_timeout(300)
+    check("Alte DB: Baum mit Hoehe ohne Spalte -> Hinweis, nichts gespeichert", "Datenbank-Update" in og.inner_text("#toast") and len(og.evaluate("window.__db.drawings")) == 0)
+    og.click("#drawCancel"); og.click("#drawBtn"); og.click("#dk-baum"); og.evaluate("__mapClick(47.23, 8.83)"); og.click("#drawDone"); og.wait_for_timeout(300)
+    check("Alte DB: Baum ohne Hoehe wird gespeichert", len(og.evaluate("window.__db.drawings")) == 1)
+    og.locator("#detail .drow", has_text="Baum").locator("button", has_text="Bearbeiten").click(); og.wait_for_timeout(50)
+    check("Alte DB: Bearbeiten nennt das Datenbank-Update fuer Hoehe und Krone", "Höhe und Krone" in og.inner_text("#modal"))
+    og.fill("#edNotiz", "alt"); og.select_option("#edKind", "pfosten"); og.click("#edSave"); og.wait_for_timeout(300)
+    check("Alte DB: Art und Notiz aendern ohne die neuen Spalten geht weiter", og.evaluate("window.__db.drawings[0].kind") == "pfosten" and og.locator("#modal").count() == 0, og.inner_text("#toast"))
+    lv.evaluate("window.__db.machines.push({ id:'pm1', name:'Platzbagger', typ:'Bagger', sparte:'tief', site_id:'a', status:'running', reason:'' }); loadAll()"); lv.wait_for_timeout(300)
+    lm = lv.evaluate("machines.find(m => m.site)")
+    ls = lv.evaluate("id => sites.find(s => s.id === id)", lm["site"])
+    lv.evaluate("([id, la, ln]) => setMachinePos(machines.find(m => m.id === id), [ln, la])", [lm["id"], ls["lat"] + 0.0003, ls["lng"] + 0.0003]); lv.wait_for_timeout(300)
+    row = lv.evaluate("id => window.__db.machines.find(m => m.id === id)", lm["id"])
+    check("Live Standort: in der Datenbank, Name setzt die Datenbank", abs(row["pos_lat"] - ls["lat"] - 0.0003) < 1e-9 and row["pos_name"] == "Chef" and row["pos_at"], str(row))
+    check("Live Standort: Seite zeigt den gespeicherten Standort", lv.evaluate("id => machinePositions().get(String(id)).pos", lm["id"]) == [row["pos_lng"], row["pos_lat"]])
+    lv.evaluate("([id]) => { const m = window.__db.machines.find(x => x.id === id); const old = Object.assign({}, m); m.pos_lat = null; m.pos_lng = null; m.pos_name = ''; m.pos_at = null; window.__db.emit('machines', 'UPDATE', m, old); }", [lm["id"]]); lv.wait_for_timeout(300)
+    check("Live Standort: Aenderung von einem anderen Handy kommt an (wieder angeordnet)", lv.evaluate("id => machines.find(m => m.id === id).pos", lm["id"]) is None)
+    op = new_page(b, True); op.add_init_script(SEED + "window.__db.session={user:{id:'u1',email:'chef@firma.test'}}; window.__db.noPosCol = true;")
+    op.goto(URL + "?modus=3d"); op.wait_for_timeout(800)
+    op.evaluate("window.__db.machines.push({ id:'pm2', name:'Altbagger', typ:'Bagger', sparte:'tief', site_id:'a', status:'running', reason:'' }); loadAll()"); op.wait_for_timeout(300)
+    om = op.evaluate("machines.find(m => m.site)")
+    check("Alte DB: ohne Standort-Spalten laeuft alles, Maschinen angeordnet", om and om.get("pos") is None and op.evaluate("posOk") is False)
+    op.evaluate("id => showMachinePopup(machines.find(m => m.id === id))", om["id"]); op.wait_for_timeout(50)
+    check("Alte DB: ohne Spalten kein 'Standort setzen'", op.locator("#popPlace").count() == 0 and op.locator("#popGo").count() == 1)
+    op.evaluate("id => setMachinePos(machines.find(m => m.id === id), [8.83, 47.23])", om["id"]); op.wait_for_timeout(200)
+    check("Alte DB: Standort setzen -> Hinweis zum Datenbank-Update", "Datenbank-Update" in op.inner_text("#toast"))
     pv = new_page(b, True); pv.add_init_script(SEED); pv.goto(URL + "?modus=leicht"); pv.wait_for_timeout(600)
     check("Passwort: im Login steht 'Passwort vergessen?' (grosser Knopf)", pv.locator("#forgotBtn").is_visible() and pv.evaluate("document.querySelector('#forgotBtn').getBoundingClientRect().height") >= 40)
     pv.fill("#aMail", "chef@firma.test"); pv.click("#forgotBtn")
@@ -1033,6 +1104,13 @@ with sync_playwright() as p:
     urls3 = []
     g3 = raw_page(1280, 800, urls=urls3); g3.goto(URL + "?modus=3d"); g3.wait_for_timeout(600)
     check("3D: MapLibre wird erst im 3D-Modus angefordert", any("maplibre" in u for u in urls3))
+    # Module: die Seite besteht aus normalen Skripten in public/js, Karte und 3D-Ansicht werden nur im Modus 3D nachgeladen
+    mods = lambda us: sorted(set(u.rsplit("/", 1)[-1] for u in us if "/js/" in u))
+    check("Module: Leicht laedt nur Basis, Datenbank, Zeichnungen, Oberflaeche und Start (keine Karte, kein 3D)",
+          mods(urls) == ["basis.js", "datenbank.js", "oberflaeche.js", "start.js", "zeichnen.js"], str(mods(urls)))
+    check("Module: 3D laedt Karte und Zeichnen auf der Karte, die 3D-Ansicht noch nicht",
+          "karte.js" in mods(urls3) and "karte-zeichnen.js" in mods(urls3) and "drei.js" not in mods(urls3), str(mods(urls3)))
+    check("Module: Leicht kennt keine Kartenfunktionen (nicht geladen)", g.evaluate("typeof initRealMap") == "undefined" and g.evaluate("typeof open3D") == "undefined")
 
     # Umschalten zur Laufzeit (mit Ersatz-Karte)
     m = raw_page(1280, 800, stubs=True); m.goto(URL + "?modus=3d"); m.wait_for_timeout(700)
@@ -1339,8 +1417,380 @@ with sync_playwright() as p:
     z.click("#drawCancel")
     z.evaluate("window.__mapRoads = [];")
 
+    # ---- Strasse / Weg: einrasten, glaetten, Breite, Querschnitt, 3D-Band, Punkt einfuegen, antippen
+    print("=== STRASSEN ===")
+    z.evaluate("""window.__mapRoads = [
+      { properties:{ class:'minor' }, geometry:{ type:'LineString', coordinates:[[8.8400,47.2300],[8.8420,47.2300],[8.8440,47.2300],[8.8460,47.2300]] } },
+      { properties:{ class:'minor' }, geometry:{ type:'LineString', coordinates:[[8.8440,47.2280],[8.8440,47.2300],[8.8440,47.2320]] } }
+    ];""")
+    z.evaluate("selectSite('s3')"); z.click("#drawBtn"); z.fill("#drawBreite", "8"); z.click("#dk-strasse"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.23005, 8.8405)"); z.evaluate("__mapClick(47.2315, 8.84405)"); z.wait_for_timeout(50)
+    pts = z.evaluate("drawState.pts")
+    check("Strasse / Weg: Punkte nahe der Strasse rasten ein, die Linie folgt der Strasse um die Ecke", pts[0] == [8.8405, 47.23] and [8.844, 47.23] in pts and abs(pts[-1][0] - 8.844) < 1e-9 and "2 von 2 Punkten eingerastet" in z.inner_text("#drawText"), str(pts))
+    z.evaluate("__mapClick(47.2330, 8.8480)"); z.wait_for_timeout(50)
+    pts = z.evaluate("drawState.pts")
+    check("Strasse / Weg: Punkt neben jeder Strasse bleibt, wo er ist (neuer Weg), kein Fehler", pts[-1] == [8.848, 47.233] and not z.locator("#drawDone").is_disabled() and "2 von 3" in z.inner_text("#drawText"), z.inner_text("#drawText"))
+    check("Strasse / Weg: 'Von Hand zeichnen' und 'Kurven glätten' stehen zur Wahl", z.locator("#drawManual").is_visible() and z.locator("#drawSmooth").is_visible())
+    z.click("#drawSmooth"); z.wait_for_timeout(50)
+    sm = z.evaluate("drawPts(drawState)")
+    pv_line = max(len(f["geometry"]["coordinates"]) for f in z.evaluate("__mapData['draw-preview'].features") if f["geometry"]["type"] == "LineString")
+    check("Kurven glaetten: mehr Punkte, Anfang und Ende bleiben, Vorschau geglaettet", len(sm) > len(pts) and sm[0] == pts[0] and sm[-1] == pts[-1] and "on" in z.get_attribute("#drawSmooth", "class") and pv_line == len(sm), str(len(sm)))
+    z.click("#drawDone"); z.wait_for_timeout(100)
+    st8 = z.evaluate("drawings.filter(d => d.kind === 'strasse' && d.breite === 8)")
+    check("Strasse / Weg: mit Breite 8 m und geglaettet gespeichert", len(st8) == 1 and len(st8[0]["geom"]["coordinates"]) == len(sm), str(len(st8)))
+    rid = st8[0]["id"]
+    fp = [f["properties"] for f in z.evaluate("__mapData.drawings.features") if f["properties"]["id"] == rid]
+    check("Strasse / Weg: Linie auf der Karte so breit wie gezeichnet (bis Zoom 16)", fp and fp[0]["bw"] == 8 and z.evaluate("__mapLayers['dr-strasse'].maxzoom") == 16 and "bw" in json.dumps(z.evaluate("__mapLayers['dr-strasse'].paint['line-width']")))
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    bt = sorted(set(f["properties"]["t"] for f in band))
+    check("3D-Band: ab Zoom 16 Fahrbahn, Randstein und gestrichelte Mittellinie", bt == ["fahrbahn", "mark", "rand"] and z.evaluate("__mapLayers['dr-band'].type") == "fill-extrusion" and z.evaluate("__mapLayers['dr-band'].minzoom") == 16
+          and len([f for f in band if f["properties"]["t"] == "rand"]) == 2 and len([f for f in band if f["properties"]["t"] == "mark"]) > 10, str(bt))
+    fb = [f for f in band if f["properties"]["t"] == "fahrbahn"][0]
+    r0, p0 = fb["geometry"]["coordinates"][0][0], st8[0]["geom"]["coordinates"][0]
+    dm = math.hypot((r0[0] - p0[0]) * 111320 * math.cos(math.radians(p0[1])), (r0[1] - p0[1]) * 110574)
+    check("3D-Band: Fahrbahn 8 m breit (Rand 4 m neben der Linie), Randstein hoeher als die Fahrbahn", abs(dm - 4) < 0.05 and max(f["properties"]["top"] for f in band if f["properties"]["t"] == "rand") > fb["properties"]["top"], str(dm))
+    statusc = set(z.evaluate("['--ok','--wait','--bad','--off'].map(cssVar)"))
+    # Querschnitt im Fenster "Bearbeiten"
+    z.click("#ed-" + rid); z.wait_for_timeout(50)
+    check("Querschnitt: Fenster zeigt Breite, Zeichnung und Text", z.input_value("#edBreite") == "8" and z.locator("#qsBox svg.qssvg").count() == 1 and "Fahrbahn 8 m" in z.inner_text("#qsBox"))
+    z.click("#qs-rechts-add"); z.select_option("#qs-rechts-t-0", "velo"); z.fill("#qs-rechts-b-0", "1.5"); z.dispatch_event("#qs-rechts-b-0", "change")
+    z.click("#qs-rechts-add"); z.click("#qs-links-add"); z.select_option("#qs-links-t-0", "gruen"); z.fill("#qs-links-b-0", "1.5"); z.dispatch_event("#qs-links-b-0", "change")
+    z.click("#qs-links-add"); z.click("#qs-links-del-1"); z.wait_for_timeout(50)
+    check("Querschnitt: Vorschau rechnet mit (gesamt 13 m)", "gesamt 13 m" in z.inner_text("#qsBox") and z.locator("#qs-links-t-1").count() == 0, z.inner_text("#qsBox"))
+    z.click("#edSave"); z.wait_for_timeout(100)
+    q = z.evaluate("id => drawings.find(d => d.id === id).querschnitt", rid)
+    check("Querschnitt: gespeichert (links Gruenstreifen, rechts Velostreifen und Trottoir)", q == {"links": [{"t": "gruen", "b": 1.5}], "rechts": [{"t": "velo", "b": 1.5}, {"t": "trottoir", "b": 2}]}, str(q))
+    check("Querschnitt: Liste nennt alle Teile von links nach rechts", "Querschnitt: Grünstreifen 1,5 m | Fahrbahn 8 m | Velostreifen 1,5 m | Trottoir 2 m · gesamt 13 m" in z.inner_text("#detail"))
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    bt = sorted(set(f["properties"]["t"] for f in band))
+    check("3D-Band: Teile aus dem Querschnitt (Velostreifen mit Linie, Trottoir und Gruenstreifen hinter dem Randstein)", bt == ["fahrbahn", "gruen", "mark", "rand", "trottoir", "velo"] and len([f for f in band if f["properties"]["t"] == "rand"]) == 2, str(bt))
+    check("3D-Band: Farben neutral (keine Statusfarben), Gruenstreifen schraffiert", not (set(f["properties"]["color"] for f in band) & statusc) and z.evaluate("__mapLayers['dr-band-gruen'].paint['fill-extrusion-pattern']") == "hatch-rasen")
+    z.click("#ed-" + rid); z.select_option("#edRichtung", "hin"); z.click("#edSave"); z.wait_for_timeout(100)
+    band = [f for f in z.evaluate("__mapData['road-band'].features") if f["properties"]["id"] == rid]
+    check("3D-Band: Einbahn ohne Mittellinie", not any(f["properties"]["t"] == "mark" and len(f["geometry"]["coordinates"][0]) <= 6 and f["properties"]["top"] == 0.05 and abs(f["geometry"]["coordinates"][0][0][1] - 47.23) < 3e-6 for f in band) and len([f for f in band if f["properties"]["t"] == "mark"]) == 1)
+    z.click("#ed-" + rid); z.fill("#edBreite", "0.5"); z.click("#edSave"); z.wait_for_timeout(50)
+    check("Querschnitt: Breite unter 1 m wird nicht gespeichert", z.locator("#modal").count() == 1 and z.evaluate("id => drawings.find(d => d.id === id).breite", rid) == 8)
+    z.click("#modal .cardhead button")
+    # Punkt mitten in eine Linie einfuegen, Zeichnung antippen
+    z.click("#drawBtn"); z.click("#dk-hecke")
+    z.evaluate("__mapClick(47.2250, 8.8200)"); z.evaluate("__mapClick(47.2250, 8.8240)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    hid = z.evaluate("drawings.filter(d => d.kind === 'hecke').slice(-1)[0].id")
+    z.click("#ed-" + hid); z.click("#edGeom"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.2250, 8.8220)"); z.wait_for_timeout(50)
+    check("Verlauf aendern: Tipp auf die Linie fuegt dort einen Punkt ein (markiert)", z.evaluate("drawState.pts.length") == 3 and z.evaluate("drawState.pts[1]") == [8.822, 47.225] and z.evaluate("drawState.sel") == 1)
+    z.evaluate("__mapClick(47.2254, 8.8221)"); z.click("#drawSmooth"); z.wait_for_timeout(50)
+    check("Verlauf aendern: eingefuegten Punkt verschieben, dann glaetten (zuruecknehmbar)", z.evaluate("drawState.pts.length") > 3 and z.evaluate("drawState.hist.length") == 3)
+    z.click("#drawUndo"); z.click("#drawDone"); z.wait_for_timeout(100)
+    check("Verlauf aendern: gespeichert mit dem eingefuegten Punkt", z.evaluate("id => drawings.find(d => d.id === id).geom.coordinates", hid) == [[8.82, 47.225], [8.8221, 47.2254], [8.824, 47.225]])
+    z.evaluate("([id]) => __mapClickFeature({ id, drw:true, site:'s3' })", [hid]); z.wait_for_timeout(100)
+    check("Karte: Zeichnung antippen oeffnet 'Bearbeiten'", z.locator("#modal").count() == 1 and "Bearbeiten: Hecke" in z.inner_text("#modal") and z.evaluate("selected") == "s3")
+    z.click("#modal .cardhead button")
+    z.evaluate("window.__mapRoads = [];")
+    # Fahrspuren aus OpenStreetMap
+    check("Spuren: Overpass-Anfrage holt Strassen mit lanes/turn:lanes/Busspur/Velostreifen (mit Verlauf)", "turn%3Alanes" in osm_calls[0] and "out%20geom" in osm_calls[0])
+    z.evaluate("""osmAdd({ elements:[{ type:'way', id:91, tags:{ highway:'primary', lanes:'3', 'lanes:forward':'2', 'lanes:backward':'1', 'turn:lanes:forward':'left|through;right', 'cycleway:right':'lane', 'busway:left':'lane' },
+      geometry:[{ lat:47.2300, lon:8.8400 }, { lat:47.2300, lon:8.8420 }] }, { type:'way', id:92, tags:{ highway:'secondary', oneway:'yes', 'turn:lanes':'left;through|slight_right|none' },
+      geometry:[{ lat:47.2310, lon:8.8400 }, { lat:47.2330, lon:8.8400 }] }] })""")
+    lf = z.evaluate("__mapData['osm-spuren'].features")
+    ar = [f for f in lf if f["properties"]["k"] == "pfeil"]
+    ar91 = sorted([f for f in ar if abs(f["geometry"]["coordinates"][1] - 47.23) < 1e-4], key=lambda f: -f["geometry"]["coordinates"][1])
+    check("Spuren: Abbiegepfeil je Spur (links, geradeaus+rechts), in Fahrtrichtung kurz vor dem Ende", [f["properties"]["a"] for f in ar91] == ["l", "tr"] and all(abs(f["properties"]["rot"] - 90) < 0.5 for f in ar91)
+          and all(8.8415 < f["geometry"]["coordinates"][0] < 8.8418 for f in ar91), str([(f["properties"], f["geometry"]["coordinates"]) for f in ar91]))
+    lat_off = [round((47.23 - f["geometry"]["coordinates"][1]) * 110574, 1) for f in ar91]
+    check("Spuren: Rechtsverkehr, Spuren 3 m breit rechts der Mitte (1.5 m und 4.5 m)", lat_off == [1.5, 4.5], str(lat_off))
+    ar92 = [f["properties"] for f in ar if f["geometry"]["coordinates"][1] > 47.2305]
+    check("Spuren: Einbahn mit drei Spuren, 'none' ohne Pfeil, Richtung Norden", sorted(x["a"] for x in ar92) == ["lt", "r"] and all(abs(x["rot"]) < 0.5 or abs(x["rot"] - 360) < 0.5 for x in ar92), str(ar92))
+    ks = [f["properties"]["k"] for f in lf]
+    check("Spuren: Trennlinien, Busspur und Velostreifen mit Text", ks.count("teil") == 3 and ks.count("bus") == 1 and ks.count("velo") == 1 and set(f["properties"].get("txt") for f in lf if f["properties"]["k"] in ("bus", "velo")) == {"BUS", "Velo"})
+    ly = z.evaluate("__mapLayers")
+    check("Spuren: Pfeile erst ab Zoom 17, Bilder fuer alle Pfeilarten, dunkel/weiss statt Statusfarben", ly["osm-spur-pfeil"]["minzoom"] == 17 and ly["osm-spur-pfeil"]["layout"]["icon-rotation-alignment"] == "map"
+          and all(("spur-" + k) in z.evaluate("Object.keys(__mapImages)") for k in ["l", "t", "r", "tr", "lt", "ltr", "u", "ml", "mr"]) and ly["osm-spur-bus"]["paint"]["line-color"] not in statusc)
+    z.click("#btnInfos"); z.wait_for_timeout(50); z.click("#info-spuren"); z.wait_for_timeout(50)
+    check("Spuren: Schalter in 'Ebenen' blendet Spuren und Pfeile aus", z.evaluate("__mapLayers['osm-spur-pfeil'].layout.visibility") == "none" and z.evaluate("__mapLayers['osm-spur-bus'].layout.visibility") == "none")
+    z.click("#info-spuren"); z.click("#modal .cardhead button")
+
+    # ---- Strassenausstattung in 3D: Modelle aus OpenStreetMap, neue Zeichen-Arten
+    print("=== AUSSTATTUNG ===")
+    z.evaluate("window.__mapZoom = 16; osm3dRefresh()")
+    check("Ausstattung: weiter weg als Zoom 16.5 keine 3D-Modelle aus OpenStreetMap", z.evaluate("__mapData['osm-3d'].features.length") == 0)
+    z.evaluate("window.__mapZoom = 17; osm3dRefresh()")
+    om = z.evaluate("__mapData['osm-3d'].features.map(f => f.properties)")
+    check("Ausstattung: nah Modelle fuer eingeschaltete Zeichen (Ampel, Haltestelle), ausgeschaltete fehlen (Schacht, Baum)", sorted(set(x["k"] for x in om)) == ["ampel", "bus"], str(sorted(set(x["k"] for x in om))))
+    z.evaluate("setInfo('schacht', true); setInfo('baum', true)")
+    om = z.evaluate("__mapData['osm-3d'].features.map(f => f.properties)")
+    check("Ausstattung: Schalter in 'Ebenen' zeigt auch Schacht und Baum als Modell", sorted(set(x["k"] for x in om)) == ["ampel", "baum", "bus", "schacht"], str(sorted(set(x["k"] for x in om))))
+    check("Ausstattung: Ampel 3.4 m hoch, Baum mit Stamm und Krone, Schachtdeckel flach", max(x["top"] for x in om if x["k"] == "ampel") == 3.4
+          and len([x for x in om if x["k"] == "baum"]) == 3 and max(x["top"] for x in om if x["k"] == "schacht") < 0.1)
+    check("Ausstattung: Modelle in neutralen Farben, nie Statusfarben", not (set(x["color"] for x in om) & statusc))
+    ly = z.evaluate("__mapLayers")
+    check("Ausstattung: Ebene osm-3d ab Zoom 17 als 3D, Zeichen mit Modell nur bis Zoom 17, Haltestelle behaelt Bild",
+          ly["osm-3d"]["type"] == "fill-extrusion" and ly["osm-3d"]["minzoom"] == 17 and ly["osm-ampel"]["maxzoom"] == 17 and ly["osm-baum"]["maxzoom"] == 17 and "maxzoom" not in ly["osm-bus"], str([ly["osm-ampel"].get("maxzoom"), ly["osm-bus"].get("maxzoom")]))
+    z.evaluate("setInfo('schacht', false); setInfo('baum', false); window.__mapZoom = 0")
+    def draw_kind(kind, clicks):
+        z.click("#drawBtn"); z.click("#dk-" + kind); z.wait_for_timeout(30)
+        for la, ln in clicks: z.evaluate("([a, b]) => __mapClick(a, b)", [la, ln])
+        txt = z.inner_text("#drawText")
+        z.click("#drawDone"); z.wait_for_timeout(100)
+        return z.evaluate("k => drawings.filter(d => d.kind === k).slice(-1)[0]", kind), txt
+    lp, _ = draw_kind("leitplanke", [(47.2250, 8.8200), (47.2250, 8.8203)])
+    fg, fgtxt = draw_kind("fussgaenger", [(47.2252, 8.8210), (47.22529, 8.8210)])
+    rs, _ = draw_kind("randstein", [(47.2254, 8.8200), (47.2254, 8.8205)])
+    pf, _ = draw_kind("pfosten", [(47.2256, 8.8201)])
+    t30, _ = draw_kind("tempo30", [(47.2257, 8.8200), (47.2257, 8.8210), (47.2262, 8.8205)])
+    check("Ausstattung: Leitplanke, Fussgaengerstreifen, Randstein, Pfosten und Tempo-30-Zone gespeichert", all([lp, fg, rs, pf, t30])
+          and lp["geom"]["type"] == "LineString" and pf["geom"]["type"] == "Point" and t30["geom"]["type"] == "Polygon")
+    check("Ausstattung: Hinweis beim Fussgaengerstreifen (quer ueber die Fahrbahn)", "Quer über die Fahrbahn" in fgtxt, fgtxt)
+    d3 = z.evaluate("__mapData['draw-3d'].features")
+    by = lambda d: [f["properties"] for f in d3 if f["properties"]["id"] == d["id"]]
+    L = 0.0003 * 111320 * math.cos(math.radians(47.225))
+    check("Ausstattung 3D: Leitplanke mit Holm (0.45-0.75 m) und Pfosten alle 2 m", any(x["base"] == 0.45 and x["top"] == 0.75 for x in by(lp)) and len([x for x in by(lp) if x["base"] == 0]) == int(L // 2) + 1, str(len(by(lp))))
+    fgp = by(fg)
+    check("Ausstattung 3D: Fussgaengerstreifen als weisse Streifen alle 1 m, flach auf der Fahrbahn", len(fgp) == 10 and all(x["color"] == "#f4f4f2" and x["top"] <= 0.06 for x in fgp), str(len(fgp)))
+    check("Ausstattung 3D: Randstein 15 cm, Pfosten 1 m mit Band, Tafel der Tempo-30-Zone", max(x["top"] for x in by(rs)) == 0.15 and len(by(pf)) == 3 and max(x["top"] for x in by(pf)) == 1.0 and max(x["top"] for x in by(t30)) == 2.75)
+    check("Ausstattung 3D: alle Teile mit Zeichnung und Baustelle (antippen), neutrale Farben", all(f["properties"]["drw"] and f["properties"]["site"] in ("s3", "s4") for f in d3) and not (set(f["properties"]["color"] for f in d3) & statusc))
+    ly = z.evaluate("__mapLayers")
+    check("Ausstattung: Ebenen dr-3d ab Zoom 16, Zebra bis 16, Linien fuer Randstein/Leitplanke, Bild fuer Pfosten, Zone als Flaeche",
+          ly["dr-3d"]["type"] == "fill-extrusion" and ly["dr-3d"]["minzoom"] == 16 and ly["dr-zebra"]["maxzoom"] == 16 and ly["dr-zebra-w"]["paint"]["line-color"] == "#f4f4f2"
+          and "leitplanke" in json.dumps(ly["dr-line"]["filter"]) and "randstein" in json.dumps(ly["dr-line"]["filter"]) and "pfosten" in json.dumps(ly["dr-point"]["filter"])
+          and "dk-pfosten" in z.evaluate("Object.keys(__mapImages)") and "tempo30" in json.dumps(ly["dr-zone"]["filter"]) and "dr-3d" in z.evaluate("SITE_LAYERS"))
+    check("Ausstattung: Zeichenfarben sind keine Statusfarben", not (set(z.evaluate("Object.values(DRAW_KINDS).map(k => k.color).filter(Boolean)")) & statusc))
+    z.evaluate("([id]) => __mapClickFeature({ id, drw:true, site:'s3' })", [lp["id"]]); z.wait_for_timeout(100)
+    check("Ausstattung: 3D-Leitplanke antippen oeffnet 'Bearbeiten'", z.locator("#modal").count() == 1 and "Bearbeiten: Leitplanke" in z.inner_text("#modal"))
+    z.click("#modal .cardhead button")
+    n3 = len(d3)
+    z.evaluate("([id]) => deleteDrawing(drawings.find(d => d.id === id))", [pf["id"]]); z.wait_for_timeout(100)
+    check("Ausstattung 3D: geloeschter Pfosten verschwindet aus dem 3D-Bild", len(z.evaluate("__mapData['draw-3d'].features")) == n3 - 3)
+
+    # ---- Leitungen: Tiefe, Durchmesser, Material, Werk, neue Arten, Import
+    print("=== LEITUNGEN ===")
+    z.click("#drawBtn"); z.wait_for_timeout(50)
+    check("Leitungen: neue Arten zur Auswahl (Fernwaerme, Drainage, Meteorwasser, Schutzrohr, Schacht)", all(z.locator("#dk-" + k).count() == 1 for k in ["fernwaerme", "drainage", "meteor", "schutzrohr", "schacht"]))
+    z.click("#drawLeitBox summary"); z.fill("#drawTiefe", "50"); z.click("#dk-fernwaerme"); z.wait_for_timeout(50)
+    check("Leitungen: Tiefe ueber 30 m -> Hinweis, Zeichnen startet nicht", "Tiefe" in z.inner_text("#toast") and z.evaluate("drawState") is None and z.locator("#modal").count() == 1)
+    z.fill("#drawTiefe", "1.1"); z.fill("#drawDurchmesser", "200"); z.fill("#drawMaterial", "Stahl"); z.fill("#drawWerk", "Fernwärme <b>AG</b>"); z.click("#dk-fernwaerme"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.2259, 8.8205)"); z.evaluate("__mapClick(47.2259, 8.8220)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    fw = z.evaluate("drawings.filter(d => d.kind === 'fernwaerme').slice(-1)[0]")
+    check("Leitungen: Fernwaerme mit Tiefe, Durchmesser, Material und Werk gespeichert", fw and fw["tiefe"] == 1.1 and fw["durchmesser"] == 200 and fw["material"] == "Stahl" and fw["werk"] == "Fernwärme <b>AG</b>", str(fw))
+    check("Leitungen: Liste nennt Durchmesser, Tiefe, Material und Werk (nur als Text) und den Hinweis", "Fernwärme · Ø 200 mm · 1,1 m tief" in z.inner_text("#detail") and "Material: Stahl · Werk: Fernwärme <b>AG</b>" in z.inner_text("#detail")
+          and z.locator("#detail b").count() == 0 and "ersetzen keinen Werkleitungsplan" in z.inner_text("#detail"))
+    check("Leitungen: Karte beschriftet mit Durchmesser und Tiefe, neue Arten als Leitung gezeichnet", any(x["id"] == fw["id"] and "Ø 200 mm · 1,1 m tief" in x["text"] for x in z.evaluate("__mapData.drawings.features.map(f => f.properties)"))
+          and all(k in json.dumps(z.evaluate("__mapLayers['dr-leitung'].filter")) for k in ["fernwaerme", "drainage", "meteor", "schutzrohr"]))
+    z.click("#drawBtn"); z.click("#drawLeitBox summary"); z.fill("#drawTiefe", "2.8"); z.fill("#drawDurchmesser", "1000"); z.click("#dk-schacht"); z.evaluate("__mapClick(47.2258, 8.8212)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    sch = z.evaluate("drawings.filter(d => d.kind === 'schacht').slice(-1)[0]")
+    check("Leitungen: Schacht als Punkt mit Tiefe und Durchmesser, Bild auf der Karte", sch and sch["geom"]["type"] == "Point" and sch["tiefe"] == 2.8 and sch["durchmesser"] == 1000
+          and "schacht" in json.dumps(z.evaluate("__mapLayers['dr-point'].filter")) and "dk-schacht" in z.evaluate("Object.keys(__mapImages)"))
+    z.click("#ed-" + fw["id"]); z.wait_for_timeout(50)
+    check("Leitungen: Bearbeiten zeigt die Angaben", z.input_value("#edTiefe") == "1.1" and z.input_value("#edDurchmesser") == "200" and z.input_value("#edMaterial") == "Stahl" and z.locator("#edTiefe").is_visible())
+    z.fill("#edTiefe", "1.35"); z.fill("#edWerk", ""); z.click("#edSave"); z.wait_for_timeout(100)
+    fw = z.evaluate("id => drawings.find(d => d.id === id)", fw["id"])
+    check("Leitungen: Tiefe geaendert, Werk geleert", fw["tiefe"] == 1.35 and fw["werk"] == "" and fw["material"] == "Stahl")
+    z.click("#ed-" + fw["id"]); z.select_option("#edKind", "hecke"); z.wait_for_timeout(50)
+    check("Leitungen: Angaben nur bei Leitungen sichtbar", not z.locator("#edTiefe").is_visible())
+    z.click("#edSave"); z.wait_for_timeout(100)
+    fw = z.evaluate("id => drawings.find(d => d.id === id)", fw["id"])
+    check("Leitungen: Art auf Hecke gewechselt -> Tiefe, Durchmesser, Material fallen weg", fw["kind"] == "hecke" and fw["tiefe"] is None and fw["durchmesser"] is None and fw["material"] == "", str(fw))
+    # Import aus GeoJSON und DXF (Modul erst beim Tipp geladen)
+    check("Import: Modul ist vor dem ersten Tipp nicht geladen", z.evaluate("typeof modalImport") == "undefined")
+    z.click("#importBtn"); z.wait_for_timeout(300)
+    check("Import: Fenster mit Dateiwahl und Hinweis zum Werkleitungsplan", z.locator("#impFile").count() == 1 and "ersetzen keinen Werkleitungsplan" in z.inner_text("#modal") and z.locator("#impSave").is_disabled())
+    gj = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"name": "<i>Hauptleitung</i>", "kind": "wasser", "tiefe": 1.4, "dn": 200, "material": "Guss"}, "geometry": {"type": "LineString", "coordinates": [[8.8203, 47.2252], [8.8211, 47.2253], [8.8219, 47.2254]]}},
+        {"type": "Feature", "properties": {"art": "Schacht"}, "geometry": {"type": "Point", "coordinates": [8.8211, 47.2253]}},
+        {"type": "Feature", "properties": {"layer": "Rasenflaeche"}, "geometry": {"type": "Polygon", "coordinates": [[[8.8200, 47.2250], [8.8204, 47.2250], [8.8204, 47.2252], [8.8200, 47.2250]]]}},
+        {"type": "Feature", "properties": {"layer": "Kabel Swisscom"}, "geometry": {"type": "MultiLineString", "coordinates": [[[8.8203, 47.2251], [8.8210, 47.2251]], [[8.8210, 47.2251], [8.8215, 47.2249]]]}},
+        {"type": "Feature", "properties": {"layer": "Unbekannt"}, "geometry": {"type": "LineString", "coordinates": [[8.8203, 47.2248], [8.8210, 47.2248]]}}]}
+    n0 = z.evaluate("drawings.length")
+    z.set_input_files("#impFile", files=[{"name": "leitungen.geojson", "mimeType": "application/json", "buffer": json.dumps(gj).encode()}]); z.wait_for_timeout(300)
+    check("Import GeoJSON: 6 Elemente in 5 Gruppen, Koordinaten WGS84 erkannt", "6 Elemente in 5 Gruppe(n)" in z.inner_text("#impState") and "WGS84" in z.inner_text("#impState"), z.inner_text("#impState"))
+    kinds = [z.input_value("#impKind-%d" % i) for i in range(5)]
+    check("Import GeoJSON: Art aus Eigenschaft oder Ebene vorgeschlagen, Unbekanntes nicht angekreuzt", kinds == ["wasser", "schacht", "rasen", "kabel", ""] and not z.is_checked("#impOn-4"), str(kinds))
+    z.click("#impLeitBox summary"); z.fill("#impTiefe", "0.8"); z.fill("#impWerk", "Swisscom")
+    z.click("#impSave"); z.wait_for_timeout(300)
+    new = z.evaluate("n => drawings.slice(n)", n0)
+    w_imp = [d for d in new if d["kind"] == "wasser"]
+    k_imp = [d for d in new if d["kind"] == "kabel"]
+    check("Import GeoJSON: Wasser, Schacht, Rasen und zwei Kabel gespeichert, Unbekanntes nicht", sorted(d["kind"] for d in new) == ["kabel", "kabel", "rasen", "schacht", "wasser"] and z.locator("#modal").count() == 0, str([d["kind"] for d in new]))
+    check("Import GeoJSON: Angaben aus der Datei gewinnen, sonst die Angaben fuer alle", w_imp[0]["tiefe"] == 1.4 and w_imp[0]["durchmesser"] == 200 and w_imp[0]["material"] == "Guss" and w_imp[0]["werk"] == "Swisscom"
+          and all(d["tiefe"] == 0.8 and d["werk"] == "Swisscom" for d in k_imp) and not any("tiefe" in d and d["tiefe"] is not None for d in new if d["kind"] == "rasen"), str(w_imp))
+    check("Import GeoJSON: Name als Text, Flaeche geschlossen, Protokoll 'Importiert'", w_imp[0]["label"] == "<i>Hauptleitung</i>" and z.locator("#detail i").count() == 0
+          and [d for d in new if d["kind"] == "rasen"][0]["geom"]["coordinates"][0][0] == [d for d in new if d["kind"] == "rasen"][0]["geom"]["coordinates"][0][-1] and "Importiert: " in z.inner_text("#log"))
+    def to_lv95(lng, lat):
+        p = (lat * 3600 - 169028.66) / 10000; l = (lng * 3600 - 26782.5) / 10000
+        return (2600072.37 + 211455.93 * l - 10938.51 * l * p - 0.36 * l * p * p - 44.54 * l ** 3,
+                1200147.07 + 308807.95 * p + 3745.25 * l * l + 76.63 * p * p - 194.56 * l * l * p + 119.79 * p ** 3)
+    def dxf(ents):
+        L = ["  0", "SECTION", "  2", "HEADER", "  0", "ENDSEC", "  0", "SECTION", "  2", "ENTITIES"]
+        for typ, layer, pts, flags in ents:
+            q = [to_lv95(*p) for p in pts]
+            if typ == "LINE": L += ["  0", "LINE", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 30", "0.0", " 11", "%.3f" % q[1][0], " 21", "%.3f" % q[1][1], " 31", "0.0"]
+            elif typ == "LWPOLYLINE":
+                L += ["  0", "LWPOLYLINE", "  8", layer, " 90", str(len(q)), " 70", str(flags)]
+                for x, y in q: L += [" 10", "%.3f" % x, " 20", "%.3f" % y]
+            elif typ == "CIRCLE": L += ["  0", "CIRCLE", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 30", "0.0", " 40", "0.5"]
+            elif typ == "TEXT": L += ["  0", "TEXT", "  8", layer, " 10", "%.3f" % q[0][0], " 20", "%.3f" % q[0][1], " 40", "1.0", "  1", "<b>Hallo</b>"]
+        L += ["  0", "ENDSEC", "  0", "EOF"]
+        return "\r\n".join(L)
+    abw = [(8.8204, 47.2247), (8.8212, 47.2248), (8.8220, 47.2246)]
+    data = dxf([("LWPOLYLINE", "ABW_Kanal", abw, 0), ("LINE", "Gas_HD", [(8.8204, 47.2245), (8.8220, 47.2245)], 0), ("CIRCLE", "Schacht", [(8.8212, 47.2248)], 0),
+                ("TEXT", "Beschriftung", [(8.8212, 47.2248)], 0), ("LWPOLYLINE", "Belag neu", [(8.8204, 47.2243), (8.8210, 47.2243), (8.8210, 47.2241), (8.8204, 47.2241)], 1)])
+    z.click("#importBtn"); z.wait_for_timeout(200)
+    n0 = z.evaluate("drawings.length")
+    z.set_input_files("#impFile", files=[{"name": "werkplan.dxf", "mimeType": "application/dxf", "buffer": data.encode()}]); z.wait_for_timeout(300)
+    st_txt = z.inner_text("#impState")
+    check("Import DXF: LV95 erkannt, Ebenen als Gruppen, Text wird nicht uebernommen", "LV95" in st_txt and "4 Elemente in 4 Gruppe(n)" in st_txt and "1 andere Elemente" in st_txt and z.locator("#modal b").count() == 0, st_txt)
+    kinds = [z.input_value("#impKind-%d" % i) for i in range(4)]
+    check("Import DXF: Vorschlag Abwasser, Gas, Schacht, Belag", kinds == ["abwasser", "gas", "schacht", "belag"], str(kinds))
+    z.click("#impOn-1"); z.click("#impLeitBox summary"); z.fill("#impTiefe", "2"); z.click("#impSave"); z.wait_for_timeout(300)
+    new = z.evaluate("n => drawings.slice(n)", n0)
+    check("Import DXF: abgewaehlte Gruppe (Gas) nicht gespeichert", sorted(d["kind"] for d in new) == ["abwasser", "belag", "schacht"], str([d["kind"] for d in new]))
+    ab = [d for d in new if d["kind"] == "abwasser"][0]
+    err = max(math.hypot((c[0] - o[0]) * 75700, (c[1] - o[1]) * 111200) for c, o in zip(ab["geom"]["coordinates"], abw))
+    check("Import DXF: LV95 in Laengen-/Breitengrad umgerechnet (auf etwa 1 m genau), Tiefe fuer alle", err < 2 and ab["tiefe"] == 2 and len(ab["geom"]["coordinates"]) == 3, str(err))
+    bl = [d for d in new if d["kind"] == "belag"][0]
+    check("Import DXF: geschlossene Polylinie wird zur Flaeche (geschlossener Ring)", bl["geom"]["type"] == "Polygon" and len(bl["geom"]["coordinates"][0]) == 5)
+    z.click("#importBtn"); z.wait_for_timeout(200)
+    z.set_input_files("#impFile", files=[{"name": "x.geojson", "mimeType": "application/json", "buffer": json.dumps({"type": "LineString", "coordinates": [[123456789, 5], [123456790, 6]]}).encode()}]); z.wait_for_timeout(300)
+    check("Import: unbekannte Koordinaten -> klarer Hinweis, nichts zu speichern", "Koordinaten nicht erkannt" in z.inner_text("#impState") and z.locator("#impSave").is_disabled())
+    z.set_input_files("#impFile", files=[{"name": "bern.geojson", "mimeType": "application/json", "buffer": json.dumps({"type": "Point", "coordinates": [7.4386, 46.9511]}).encode()}]); z.wait_for_timeout(300)
+    check("Import: Daten weit weg von der Baustelle -> Warnung", "km von der Baustelle entfernt" in z.inner_text("#impState"), z.inner_text("#impState"))
+    z.set_input_files("#impFile", files=[{"name": "kaputt.geojson", "mimeType": "application/json", "buffer": b"{nicht json"}]); z.wait_for_timeout(300)
+    check("Import: kaputte Datei -> Hinweis", "nicht lesbar" in z.inner_text("#impState"))
+    z.click("#modal .cardhead button")
+
+    # ---- Gartenbau: Mauer, Zaun, Treppe, Gartenweg, Bewaesserung, Beet, Teich, Boeschung, Hoehe und Krone in 3D
+    print("=== GARTENBAU ===")
+    z.click("#drawBtn"); z.wait_for_timeout(50)
+    check("Gartenbau: neue Arten zur Auswahl", all(z.locator("#dk-" + k).count() == 1 for k in ["mauer", "zaun", "treppe", "gartenweg", "bewaesserung", "beet", "teich", "boeschung"]))
+    z.click("#drawGartenBox summary"); z.fill("#drawHoehe", "61"); z.click("#dk-baum"); z.wait_for_timeout(50)
+    check("Gartenbau: Baum ueber 60 m -> Hinweis, Zeichnen startet nicht", "Höhe" in z.inner_text("#toast") and z.evaluate("drawState") is None and z.locator("#modal").count() == 1)
+    z.fill("#drawHoehe", "12"); z.fill("#drawKrone", "8"); z.click("#dk-baum"); z.wait_for_timeout(50)
+    z.evaluate("__mapClick(47.2251, 8.8214)"); z.click("#drawDone"); z.wait_for_timeout(100)
+    gb = z.evaluate("drawings.filter(d => d.kind === 'baum').slice(-1)[0]")
+    check("Gartenbau: Baum mit Hoehe 12 m und Krone 8 m gespeichert", gb and gb["hoehe"] == 12 and gb["krone"] == 8 and gb["site"] == "s3", str(gb))
+    check("Gartenbau: Liste nennt Hoehe und Krone", "Baum · 12 m hoch · Krone 8 m" in z.inner_text("#detail"), z.inner_text("#detail")[:400])
+    def garden(kind, clicks, hoehe="", krone=""):
+        z.click("#drawBtn"); z.click("#drawGartenBox summary")
+        z.fill("#drawHoehe", hoehe); z.fill("#drawKrone", krone); z.click("#dk-" + kind); z.wait_for_timeout(30)
+        for la, ln in clicks: z.evaluate("([a, b]) => __mapClick(a, b)", [la, ln])
+        txt = z.inner_text("#drawText") if z.locator("#drawText").count() else ""
+        z.click("#drawDone"); z.wait_for_timeout(100)
+        return z.evaluate("k => drawings.filter(d => d.kind === k).slice(-1)[0]", kind), txt
+    mau, _ = garden("mauer", [(47.2262, 8.8200), (47.2262, 8.8204)], "1.5")
+    zau, _ = garden("zaun", [(47.2263, 8.8200), (47.2263, 8.8204)])
+    tre, tretxt = garden("treppe", [(47.2264, 8.8200), (47.22646, 8.8200)], "1")
+    gw, _ = garden("gartenweg", [(47.2265, 8.8200), (47.2265, 8.8206)])
+    beet, _ = garden("beet", [(47.2266, 8.8200), (47.2266, 8.8204), (47.2268, 8.8202)], "-1.5")
+    boe, _ = garden("boeschung", [(47.2269, 8.8200), (47.2269, 8.8204), (47.2271, 8.8202)], "2")
+    tei, _ = garden("teich", [(47.2272, 8.8200), (47.2272, 8.8204), (47.2274, 8.8202)])
+    bew, _ = garden("bewaesserung", [(47.2275, 8.8200), (47.2275, 8.8204)])
+    check("Gartenbau: Mauer, Zaun, Treppe, Gartenweg, Beet, Boeschung, Teich, Bewaesserung gespeichert", all([mau, zau, tre, gw, beet, boe, tei, bew])
+          and mau["geom"]["type"] == "LineString" and beet["geom"]["type"] == "Polygon" and tei["geom"]["type"] == "Polygon")
+    check("Gartenbau: Hoehe nur, wo eingetragen (Zaun ohne), Krone nur beim Baum", mau["hoehe"] == 1.5 and zau["hoehe"] is None and beet["hoehe"] == -1.5 and boe["hoehe"] == 2 and mau["krone"] is None)
+    check("Gartenbau: Hinweis bei der Treppe (von unten nach oben)", "Von unten nach oben" in tretxt, tretxt)
+    det = z.inner_text("#detail")
+    check("Gartenbau: Liste nennt Mauerhoehe, Aushub und Aufschuettung", "Mauer · 1,5 m hoch" in det and "Beet · Aushub 1,5 m" in det and "Böschung · Aufschüttung 2 m" in det and "Treppe · 1 m Höhenunterschied" in det, det[:600])
+    check("Gartenbau: Karte beschriftet den Aushub", any(x["id"] == beet["id"] and "Aushub 1,5 m" in x["text"] for x in z.evaluate("__mapData.drawings.features.map(f => f.properties)")))
+    d3 = z.evaluate("__mapData['draw-3d'].features")
+    by = lambda d: [f["properties"] for f in d3 if f["properties"]["id"] == d["id"]]
+    check("Gartenbau 3D: Baum mit Stamm und Krone in eingetragener Hoehe", len(by(gb)) == 3 and max(x["top"] for x in by(gb)) == 12, str(by(gb)))
+    tb = z.evaluate("(() => { const f = __mapData['draw-3d'].features.filter(f => f.properties.id === '%s'); let w = 0; f.forEach(x => { const c = x.geometry.coordinates[0]; c.forEach(p => c.forEach(q => { w = Math.max(w, Math.hypot((p[0] - q[0]) * 75700, (p[1] - q[1]) * 111200)); })); }); return w; })()" % gb["id"])
+    check("Gartenbau 3D: Krone etwa 8 m breit", 7 < tb < 8.5, str(tb))
+    check("Gartenbau 3D: Mauer 1.5 m hoch, Zaun 1.2 m (ohne Angabe) mit Pfosten und Latten", max(x["top"] for x in by(mau)) == 1.5 and len(by(mau)) == 1
+          and max(round(x["top"], 2) for x in by(zau)) == 1.2 and len([x for x in by(zau) if x["base"] > 0]) == 2 and len(by(zau)) > 5)
+    tp = by(tre)
+    check("Gartenbau 3D: Treppe 1 m in 6 Stufen (etwa 17 cm)", len(tp) == 6 and abs(max(x["top"] for x in tp) - 1) < 1e-9 and abs(min(x["top"] for x in tp) - 1 / 6) < 1e-9, str([x["top"] for x in tp]))
+    check("Gartenbau 3D: Gartenweg flach, Teich mit Wasser und Rand", max(x["top"] for x in by(gw)) <= 0.03 and len(by(tei)) == 2 and any(x["color"] == "#4f86b5" for x in by(tei)))
+    check("Gartenbau 3D: Aushub als dunkle, flache Flaeche (nicht unter den Boden), Boeschung in 4 Stufen bis 2 m", max(x["top"] for x in by(beet)) <= 0.06 and min(x["base"] for x in by(beet)) == 0
+          and len(by(boe)) == 4 and max(x["top"] for x in by(boe)) == 2)
+    check("Gartenbau 3D: Rasen ohne Hoehe bleibt flach (kein Modell)", not [f for f in d3 if f["properties"]["kind"] == "rasen"])
+    check("Gartenbau 3D: neutrale Farben, nie Statusfarben", not (set(f["properties"]["color"] for f in d3) & statusc) and not (set(z.evaluate("Object.values(DRAW_KINDS).map(k => k.color)")) & statusc))
+    ly = z.evaluate("__mapLayers")
+    check("Gartenbau: Linien fuer Mauer, Zaun, Treppe, Gartenweg, Flaechen fuer Beet, Teich, Boeschung, Bewaesserung als Leitung",
+          all(k in json.dumps(ly["dr-line"]["filter"]) for k in ["mauer", "zaun", "treppe", "gartenweg"]) and all(k in json.dumps(ly["dr-belag"]["filter"]) for k in ["beet", "teich", "boeschung"])
+          and "bewaesserung" in json.dumps(ly["dr-leitung"]["filter"]))
+    check("Gartenbau: gezeichneter Baum als Bild nur bis Zoom 17 (danach 3D-Modell)", ly["dr-tree"].get("maxzoom") == 17, str(ly["dr-tree"].get("maxzoom")))
+    z.click("#ed-" + gb["id"]); z.wait_for_timeout(50)
+    check("Gartenbau: Bearbeiten zeigt Hoehe und Krone beim Baum", z.input_value("#edHoehe") == "12" and z.input_value("#edKrone") == "8" and z.locator("#edKrone").is_visible())
+    z.fill("#edHoehe", "15"); z.fill("#edKrone", "50"); z.click("#edSave"); z.wait_for_timeout(100)
+    check("Gartenbau: Krone ueber 40 m -> Hinweis, nicht gespeichert", "Kronendurchmesser" in z.inner_text("#toast") and z.locator("#modal").count() == 1 and z.evaluate("id => drawings.find(d => d.id === id).krone", gb["id"]) == 8)
+    z.fill("#edKrone", "9"); z.click("#edSave"); z.wait_for_timeout(100)
+    gb = z.evaluate("id => drawings.find(d => d.id === id)", gb["id"])
+    check("Gartenbau: Hoehe und Krone geaendert, 3D folgt", gb["hoehe"] == 15 and gb["krone"] == 9 and max(f["properties"]["top"] for f in z.evaluate("__mapData['draw-3d'].features") if f["properties"]["id"] == gb["id"]) == 15)
+    z.click("#ed-" + mau["id"]); z.wait_for_timeout(50)
+    check("Gartenbau: bei der Mauer Hoehe ohne Krone", z.locator("#edHoehe").is_visible() and not z.locator("#edKrone").is_visible())
+    z.select_option("#edKind", "hecke"); z.wait_for_timeout(30)
+    check("Gartenbau: bei der Hecke keine Hoehe", not z.locator("#edHoehe").is_visible())
+    z.click("#edSave"); z.wait_for_timeout(100)
+    mau = z.evaluate("id => drawings.find(d => d.id === id)", mau["id"])
+    check("Gartenbau: Art auf Hecke gewechselt -> Hoehe faellt weg", mau["kind"] == "hecke" and mau["hoehe"] is None, str(mau))
+    z.click("#ed-" + gb["id"]); z.select_option("#edKind", "pfosten"); z.click("#edSave"); z.wait_for_timeout(100)
+    gb = z.evaluate("id => drawings.find(d => d.id === id)", gb["id"])
+    check("Gartenbau: Baum zu Pfosten -> Hoehe und Krone fallen weg", gb["kind"] == "pfosten" and gb["hoehe"] is None and gb["krone"] is None, str(gb))
+    check("Gartenbau: Import erkennt Mauer, Teich und Bewaesserung", z.evaluate("[impGuess('Stuetzmauer', 'line'), impGuess('Biotop', 'area'), impGuess('Bewaesserung Rasen', 'line')]") == ["mauer", "teich", "bewaesserung"])
+
+    # ---- Genauere Karte: Haeuser und Strassen von swisstopo (zuschaltbar), echter Standort der Maschinen
+    print("=== SWISSTOPO ===")
+    check("swisstopo: Schalter unter Ebenen ist aus, nichts geladen", z.evaluate("infoOn.swisstopo") is False and z.evaluate("!!__mapSrc.swisstopo") is False and "bauten-ch" not in z.evaluate("Object.keys(__mapLayers)"))
+    z.evaluate("setInfo('swisstopo', true)")
+    src = z.evaluate("__mapSrc.swisstopo"); ly = z.evaluate("__mapLayers")
+    check("swisstopo: an -> Vektorkacheln der Basiskarte mit Quellenangabe, 3D-Haeuser daraus statt OpenStreetMap",
+          src and src["url"] == "https://vectortiles.geo.admin.ch/tiles/ch.swisstopo.base.vt/v1.0.0/tiles.json" and src["attribution"] == "© swisstopo"
+          and ly["bauten-ch"]["type"] == "fill-extrusion" and ly["bauten-ch"]["source-layer"] == "building" and ly["bauten-ch"]["minzoom"] == 14
+          and ly["bauten"]["layout"]["visibility"] == "none" and ly["bauten-ch"]["layout"]["visibility"] == "visible", str(src))
+    z.evaluate("window.__qsf = []; window.__chRoads = []; roadNet([8.82, 47.225, 8.823, 47.227])")
+    check("swisstopo: Strassennetz fuer 'Strasse erneuern' zuerst von swisstopo, ohne Daten aus der Grundkarte", z.evaluate("__qsf.slice(0, 2)") == ["swisstopo:transportation", "openmaptiles:transportation"], str(z.evaluate("__qsf")))
+    z.click("#btnInfos"); z.wait_for_timeout(100)
+    check("swisstopo: in der Tabelle 'Ebenen' mit Hinweis (nicht mit dem echten Dienst geprueft)", z.is_checked("#info-swisstopo") and "Noch nicht mit dem echten Dienst geprüft" in z.inner_text("#modal"))
+    z.click("#infoNone"); z.wait_for_timeout(50)
+    check("swisstopo: 'Alle aus' laesst die Wahl der Quelle, Haeuser sind aus", z.evaluate("infoOn.swisstopo") is True and z.evaluate("__mapLayers['bauten-ch'].layout.visibility") == "none" and z.evaluate("__mapLayers['bauten'].layout.visibility") == "none")
+    z.click("#infoAll"); z.wait_for_timeout(50); z.click("#modal .cardhead button")
+    z.evaluate("window.__mapZoom = 16; window.__osmHouses = [{}]; window.__chHouses = [{}]; (__mapHandlers.idle || []).forEach(f => f());")
+    check("swisstopo: Haeuser kommen -> bleibt bei swisstopo", z.evaluate("!!__mapSrc.swisstopo") and z.evaluate("__mapLayers['bauten'].layout.visibility") == "none")
+    z.evaluate("window.__chHouses = []; (__mapHandlers.idle || []).forEach(f => f());")
+    check("swisstopo: keine Haeuser, aber OpenStreetMap hat welche -> Hinweis und wieder OpenStreetMap", "keine Häuser erhalten" in z.inner_text("#toast") and z.evaluate("!!__mapSrc.swisstopo") is False
+          and "bauten-ch" not in z.evaluate("Object.keys(__mapLayers)") and z.evaluate("__mapLayers['bauten'].layout.visibility") == "visible")
+    z.evaluate("chFail = false; applyInfos(); (__mapHandlers.error || []).forEach(f => f({ sourceId:'swisstopo', tile:{} }));")
+    check("swisstopo: einzelner Kachelfehler -> bleibt", z.evaluate("!!__mapSrc.swisstopo"))
+    z.evaluate("(__mapHandlers.error || []).forEach(f => f({ sourceId:'swisstopo' }));")
+    check("swisstopo: Dienst nicht erreichbar -> wieder OpenStreetMap", "Dienst nicht erreichbar" in z.inner_text("#toast") and z.evaluate("!!__mapSrc.swisstopo") is False)
+    z.evaluate("chFail = false; setInfo('swisstopo', false); window.__mapZoom = 0; window.__osmHouses = []")
+    check("swisstopo: aus -> Quelle entfernt, Haeuser aus OpenStreetMap", z.evaluate("!!__mapSrc.swisstopo") is False and z.evaluate("__mapLayers['bauten'].layout.visibility") == "visible")
+
+    print("=== STANDORT DER MASCHINEN ===")
+    pm = z.evaluate("machines.filter(m => m.site === 's3')[0]")
+    auto = z.evaluate("id => machinePositions().get(String(id)).pos", pm["id"])
+    z.evaluate("id => showMachinePopup(machines.find(m => m.id === id))", pm["id"]); z.wait_for_timeout(50)
+    check("Standort: Fenster der Maschine sagt 'nur angeordnet' und bietet 'Standort setzen'", "nur angeordnet" in z.inner_text("#stubPopup") and z.locator("#popPlace").count() == 1 and z.locator("#popAuto").count() == 0)
+    z.click("#popPlace"); z.wait_for_timeout(50)
+    check("Standort: blaue Leiste nennt die Maschine (nur Text)", z.locator("#pickBar").is_visible() and ("wo " + pm["name"] + " steht") in z.inner_text("#pickBar") and z.locator("#pickBar *").count() == 2)
+    z.click("#pickCancel"); z.wait_for_timeout(50)
+    check("Standort: Abbrechen schliesst die Leiste, kein Fenster 'Neue Baustelle', Text wieder wie vorher", not z.locator("#pickBar").is_visible() and z.locator("#modal").count() == 0
+          and "Ort der Baustelle" in z.text_content("#pickBar span") and z.evaluate("pickCb") is None)
+    z.evaluate("id => showMachinePopup(machines.find(m => m.id === id))", pm["id"]); z.click("#popPlace")
+    z.evaluate("__mapClick(47.40, 8.82)"); z.wait_for_timeout(100)
+    check("Standort: mehr als 3 km von der Baustelle -> Hinweis, nicht gesetzt", "Zu weit" in z.inner_text("#toast") and z.evaluate("id => machines.find(m => m.id === id).pos", pm["id"]) is None)
+    z.evaluate("id => showMachinePopup(machines.find(m => m.id === id))", pm["id"]); z.click("#popPlace")
+    z.evaluate("__mapClick(47.22561, 8.82052)"); z.wait_for_timeout(100)
+    pm2 = z.evaluate("id => machines.find(m => m.id === id)", pm["id"])
+    pos = z.evaluate("id => machinePositions().get(String(id)).pos", pm["id"])
+    check("Standort: Tipp auf die Karte setzt ihn, Maschine steht dort (Karte und 3D-Modell)", pm2["pos"] == [8.82052, 47.22561] and pos == [8.82052, 47.22561]
+          and any(f["properties"]["id"] == str(pm["id"]) and f["geometry"]["coordinates"] == [8.82052, 47.22561] for f in z.evaluate("__mapData.machines.features")), str(pm2.get("pos")))
+    check("Standort: Fenster sagt 'von Hand gesetzt von Demo', Protokoll", "Standort von Hand gesetzt von Demo" in z.inner_text("#stubPopup") and "keine Ortung" in z.inner_text("#stubPopup")
+          and z.locator("#popAuto").count() == 1 and "Standort auf der Karte gesetzt" in z.inner_text("#log"))
+    z.click("#popAuto"); z.wait_for_timeout(100)
+    check("Standort: 'Automatisch anordnen' loescht ihn, Maschine wieder am alten Platz", z.evaluate("id => machines.find(m => m.id === id).pos", pm["id"]) is None and z.evaluate("id => machinePositions().get(String(id)).pos", pm["id"]) == auto)
+    z.evaluate("([id]) => { const m = machines.find(x => x.id === id); m.pos = [8.8206, 47.2256]; setMachine(m, { site:'s4' }); }", [pm["id"]]); z.wait_for_timeout(50)
+    check("Standort: Wechsel auf eine andere Baustelle loescht ihn", z.evaluate("id => machines.find(m => m.id === id).pos", pm["id"]) is None)
+    z.evaluate("([id]) => setMachine(machines.find(x => x.id === id), { site:'s3' })", [pm["id"]])
+    wm = z.evaluate("machines.find(m => !m.site)")
+    if wm:
+        z.evaluate("id => showMachinePopup(machines.find(m => m.id === id))", wm["id"]); z.wait_for_timeout(50)
+        check("Standort: im Werkhof kein 'Standort setzen'", z.locator("#popPlace").count() == 0 and "fester Platz" in z.inner_text("#stubPopup"))
+    z.evaluate("closeMachPopup()")
+
     z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: im Modus Leicht steht die Liste mit Hinweis, ohne Karte", "Abwasser · DN 300" in z.inner_text("#detail") and "Zeichnen geht im Modus 3D" in z.inner_text("#detail") and z.locator("#drawBtn").count() == 0)
+    check("Leitungen: im Modus Leicht kein Import-Knopf, Angaben in der Liste", z.locator("#importBtn").count() == 0 and "Wasserleitung · Ø 150 mm · 1,2 m tief" in z.inner_text("#detail") and "Material: PE · Werk: Wasserversorgung" in z.inner_text("#detail"))
     z.click("#modeBtn"); z.wait_for_timeout(600)
     z.click("#drawBtn"); z.click("#dk-wasser"); z.click("#modeBtn"); z.wait_for_timeout(200)
     check("Zeichnen: Wechsel auf Leicht beendet das Zeichnen", not z.locator("#drawBar").is_visible() and z.evaluate("drawState") is None)
@@ -1349,6 +1799,7 @@ with sync_playwright() as p:
     check("Leicht: kein Knopf 3D-Ansicht und three.js wird nie angefordert", l.locator("#open3dBtn").count() == 0 and not any("three" in u for u in urls))
     t = raw_page(1280, 800, stubs=True); t.goto(URL + "?modus=3d"); t.wait_for_timeout(800)
     check("3D: Knopf 3D-Ansicht ist da, noch kein Renderer erzeugt", t.locator("#open3dBtn").count() == 1 and t.evaluate("__three.renderers.length") == 0)
+    check("Module: 3D-Ansicht wird erst beim ersten Tipp nachgeladen", t.evaluate("typeof open3D") == "undefined")
     t.click("#open3dBtn"); t.wait_for_timeout(300)
     check("3D-Ansicht: Fenster offen, Titel mit Sparte", t.locator("#v3d").is_visible() and t.locator("#v3Title").inner_text() == "Kanal Bahnhofstr. · Tiefbau", t.locator("#v3Title").inner_text())
     check("3D-Ansicht: ein Renderer, ein Modell je Maschine (3)", t.evaluate("__three.renderers.length") == 1 and sorted(t.evaluate("__three.machines()")) == [1, 2, 3], str(t.evaluate("__three.machines()")))
@@ -1393,6 +1844,33 @@ with sync_playwright() as p:
     t.click("#open3dBtn"); t.wait_for_timeout(300)
     t.evaluate("setMode('leicht', true)"); t.wait_for_timeout(300)
     check("3D-Ansicht: Wechsel auf Leicht schliesst das Fenster", not t.locator("#v3d").is_visible() and t.evaluate("__three.rendererDisposed") == 5 and t.locator("#open3dBtn").count() == 0)
+
+    # Untergrund und Querschnitt im 3D-Fenster (Demo: Abwasser ohne Tiefe, Wasser 1.2 m, Ø 150, PE)
+    u = raw_page(1280, 900, stubs=True); u.goto(URL + "?modus=3d"); u.wait_for_timeout(800)
+    u.click("#open3dBtn"); u.wait_for_timeout(300)
+    check("Untergrund: Knoepfe erst mit dem 3D-Modul (Leicht bleibt schlank)", u.locator("#v3Under").count() == 1 and l.locator("#v3Under").count() == 0)
+    check("Untergrund: Knoepfe 'Untergrund' und 'Querschnitt' im 3D-Fenster, zu Beginn aus", u.locator("#v3Under").is_visible() and u.get_attribute("#v3Under", "aria-pressed") == "false" and not u.locator("#v3Section").is_visible() and not u.locator("#v3Hint").is_visible())
+    u.click("#v3Under"); u.wait_for_timeout(200)
+    und = u.evaluate("(()=>{ const out = []; __three.lastScene.traverse(o => { if(o.userData && o.userData.under) out.push(o.userData.under); }); return out; })()")
+    check("Untergrund: Rohre der Leitungen in eingetragener Tiefe (Wasser 1.2 m), ohne Tiefe 1 m", set(x["id"] for x in und) == {"z1", "z2"} and all(x["depth"] == 1.2 for x in und if x["id"] == "z2") and all(x["depth"] == 1 for x in und if x["id"] == "z1"), str(und[:3]))
+    check("Untergrund: Boden halb durchsichtig, Schilder mit Durchmesser und Tiefe, ohne Tiefe 'Tiefe ?'", u.evaluate("Object.keys(v3.mats).some(k => k[0] === 'u')") and "Ø 150 mm · 1,2 m tief · PE" in u.evaluate("__three.texts") and "Tiefe ?" in u.evaluate("__three.texts"))
+    check("Untergrund: Infozeile ehrlich (ohne Tiefe angenommen, Mindestdicke) und Hinweis Werkleitungsplan", "1 ohne Tiefe: 1 m angenommen" in u.inner_text("#v3Info") and "mindestens 25 cm" in u.inner_text("#v3Info") and u.locator("#v3Hint").is_visible() and "Werkleitungsplan" in u.inner_text("#v3Hint"), u.inner_text("#v3Info"))
+    check("Untergrund: Kamera darf unter den Boden", u.evaluate("v3.controls.maxPolarAngle") > 1.6 and u.get_attribute("#v3Under", "aria-pressed") == "true")
+    u.click("#v3Cut"); u.wait_for_timeout(200)
+    check("Querschnitt: ohne gezeichnete Strasse Schnitt West-Ost durch die Mitte, Abwasser geschnitten", u.locator("#v3Section").is_visible() and "Schnitt West–Ost" in u.text_content("#v3Section") and [h["d"]["id"] for h in u.evaluate("v3.section.hits")] == ["z1"])
+    u.evaluate("""drawings.push({ id:'r1', site:'s3', kind:'strasse', geom:{ type:'LineString', coordinates:[[8.8200, 47.2255], [8.8226, 47.2263]] }, label:'<b>Bahnhofstr.</b>', breite:7,
+      querschnitt:{ links:[{ t:'trottoir', b:2 }], rechts:[{ t:'trottoir', b:2 }] }, seite:'beide', richtung:'beide', zustand:'', notiz:'', by:'Demo', createdBy:'demo', at:'' }); render();"""); u.wait_for_timeout(300)
+    hits = u.evaluate("v3.section.hits.map(h => [h.d.id, h.s])")
+    check("Querschnitt: quer durch die gezeichnete Strasse, beide Leitungen geschnitten (Wasser links, Abwasser rechts)", sorted(h[0] for h in hits) == ["z1", "z2"] and [h for h in hits if h[0] == "z2"][0][1] < 0 < [h for h in hits if h[0] == "z1"][0][1], str(hits))
+    sec = u.text_content("#v3Section")
+    check("Querschnitt: Zeichnung mit Fahrbahn, Trottoir, Rohren, Tiefe und Himmelsrichtung, Name nur als Text", u.locator("#v3Section svg.secsvg").count() == 1 and u.locator("#v3Section ellipse").count() == 2
+          and "Querschnitt durch Strasse <b>Bahnhofstr.</b>" in sec and u.locator("#v3Section b").count() == 0 and "Wasser Ø150 · 1,2 m" in sec and "Abwasser · Tiefe ?" in sec and "Fahrbahn" in sec and "Trottoir" in sec
+          and "Norden" in sec and "Süden" in sec and "keine Messung" in sec and "ersetzen keinen Werkleitungsplan" in sec, sec)
+    check("Querschnitt: Schnittlinie als helle Wand in der 3D-Ansicht", u.evaluate("(()=>{ let n = 0; __three.lastScene.traverse(o => { if(o.userData && o.userData.cut) n++; }); return n; })()") == 1)
+    u.click("#v3Cut"); u.click("#v3Under"); u.wait_for_timeout(200)
+    check("Untergrund aus: keine Rohre, Querschnitt zu, Hinweis weg", u.evaluate("(()=>{ let n = 0; __three.lastScene.traverse(o => { if(o.userData && (o.userData.under || o.userData.cut)) n++; }); return n; })()") == 0 and not u.locator("#v3Section").is_visible() and not u.locator("#v3Hint").is_visible())
+    u.click("#v3Under"); u.click("#v3Close"); u.wait_for_timeout(200)
+    check("Untergrund: beim Schliessen alles frei, beim naechsten Oeffnen wieder aus", u.evaluate("__three.rendererDisposed") == 1 and u.get_attribute("#v3Under", "aria-pressed") == "false")
 
     # Fehlerfaelle: kein WebGL, three.js nicht ladbar
     w = raw_page(1280, 800, stubs=True); w.goto(URL + "?modus=3d"); w.wait_for_timeout(700)

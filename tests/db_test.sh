@@ -375,6 +375,135 @@ out=$(as_user $U1 "update public.drawings set label='vom Admin', kind='wasser' w
 expect_eq "Zeichnung: Admin bearbeitet fremde Zeichnung, Zeichner bleibt derselbe" "vom Admin|ma|true" "$(echo "$out" | tail -1)"
 out=$(as_user $U2 "update public.drawings set label='x' where id='$DRW' returning id;")
 expect_not "Zeichnung: nicht freigegebene Person kann nichts bearbeiten" "$DRW" "$out"
+# Strassen: Breite und Querschnitt
+QS='{"links":[{"t":"trottoir","b":2}],"rechts":[{"t":"velo","b":1.5},{"t":"gruen","b":1},{"t":"trottoir","b":2.5}]}'
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite,querschnitt) values ('$DSITE','strasse','$LINE',6.5,'$QS') returning breite||'|'||jsonb_array_length(querschnitt->'rechts');")
+expect_eq "Strasse: Breite und Querschnitt werden gespeichert" "6.5|3" "$(echo "$out" | tail -1)"
+STR=$($P -c "select id from public.drawings where kind='strasse' limit 1")
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','strasse','$LINE',0.5);")
+expect "Strasse: Breite unter 1 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','strasse','$LINE',55);")
+expect "Strasse: Breite über 40 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','wasser','$LINE',6);")
+expect "Strasse: Breite an einer Leitung wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"parkhaus\",\"b\":2}]}');")
+expect "Strasse: unbekannter Teil im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":\"breit\"}]}');")
+expect "Strasse: Text statt Breite im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":1.5,\"x\":\"<b>\"}]}');")
+expect "Strasse: zusätzliche Felder im Querschnitt werden abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"mitte\":[]}');")
+expect "Strasse: unbekannte Seite im Querschnitt wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,querschnitt) values ('$DSITE','strasse','$LINE','{\"rechts\":[{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1},{\"t\":\"velo\",\"b\":1}]}');")
+expect "Strasse: mehr als 6 Teile je Seite werden abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set breite=7.5, querschnitt='{\"links\":[],\"rechts\":[{\"t\":\"trottoir\",\"b\":3}]}' where id='$STR' returning breite||'|'||(querschnitt->'rechts'->0->>'t');")
+expect_eq "Strasse: Zeichner ändert Breite und Querschnitt" "7.5|trottoir" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set breite=3 where id='$STR' returning id;")
+expect_not "Strasse: anderer Mitarbeiter kann die Breite nicht ändern" "$STR" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas' where id='$STR';")
+expect "Strasse: Art wechseln auf Leitung geht nur ohne Breite und Querschnitt" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas', breite=null, querschnitt=null where id='$STR' returning kind;")
+expect_eq "Strasse: mit geleerter Breite wird sie zur Leitung" "gas" "$(echo "$out" | tail -1)"
+# Strassenausstattung: Pfosten = Punkt, Fussgängerstreifen/Randstein/Leitplanke = Linie, Tempo-30-Zone = Fläche
+AREA='{"type":"Polygon","coordinates":[[[8.84,47.23],[8.841,47.23],[8.841,47.231],[8.84,47.23]]]}'
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','pfosten','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}') returning kind;")
+expect_eq "Ausstattung: Pfosten als Punkt" "pfosten" "$(echo "$out" | tail -1)"
+for K in fussgaenger randstein leitplanke; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE') returning kind;")
+  expect_eq "Ausstattung: $K als Linie" "$K" "$(echo "$out" | tail -1)"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','tempo30','$AREA') returning kind;")
+expect_eq "Ausstattung: Tempo-30-Zone als Fläche" "tempo30" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','pfosten','$LINE');")
+expect "Ausstattung: Pfosten als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','leitplanke','$AREA');")
+expect "Ausstattung: Leitplanke als Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','tempo30','$LINE');")
+expect "Ausstattung: Tempo-30-Zone als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,breite) values ('$DSITE','fussgaenger','$LINE',4);")
+expect "Ausstattung: Breite nur an Strassen (nicht am Fussgängerstreifen)" "violates check constraint" "$out"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','leitplanke','$LINE');")
+expect "Ausstattung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
+# Leitungen: Tiefe, Durchmesser, Material, Werk; neue Arten Fernwärme, Drainage, Meteorwasser, Schutzrohr, Schacht
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser,material,werk) values ('$DSITE','wasser','$LINE',1.25,150,'  PE   100 ','  Wasser  Jona ') returning tiefe||'|'||durchmesser||'|'||material||'|'||werk;")
+expect_eq "Leitung: Tiefe, Durchmesser, Material und Werk gespeichert (Texte bereinigt)" "1.25|150|PE 100|Wasser Jona" "$(echo "$out" | tail -1)"
+LTG=$($P -c "select id from public.drawings where kind='wasser' and durchmesser=150 limit 1")
+for K in fernwaerme drainage meteor schutzrohr; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','$K','$LINE',0.8) returning kind;")
+  expect_eq "Leitung: $K als Linie mit Tiefe" "$K" "$(echo "$out" | tail -1)"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser) values ('$DSITE','schacht','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',2.8,1000) returning kind||'|'||tiefe;")
+expect_eq "Leitung: Schacht als Punkt mit Tiefe und Durchmesser" "schacht|2.80" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','schacht','$LINE');")
+expect "Leitung: Schacht als Linie wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',1);")
+expect "Leitung: Tiefe an einem Baum wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,werk) values ('$DSITE','hecke','$LINE','EW');")
+expect "Leitung: Werk an einer Hecke wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','gas','$LINE',31);")
+expect "Leitung: Tiefe über 30 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','gas','$LINE',-1);")
+expect "Leitung: negative Tiefe wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,durchmesser) values ('$DSITE','gas','$LINE',5);")
+expect "Leitung: Durchmesser unter 10 mm wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,material) values ('$DSITE','gas','$LINE',repeat('x',80)) returning length(material);")
+expect_eq "Leitung: Material wird auf 40 Zeichen gekürzt" "40" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "update public.drawings set tiefe=1.6, material='Guss' where id='$LTG' returning tiefe||'|'||material;")
+expect_eq "Leitung: Zeichner ändert Tiefe und Material" "1.60|Guss" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set tiefe=3 where id='$LTG' returning id;")
+expect_not "Leitung: anderer Mitarbeiter kann die Tiefe nicht ändern" "$LTG" "$out"
+out=$(as_user $U3 "update public.drawings set kind='hecke' where id='$LTG';")
+expect "Leitung: Art wechseln auf Hecke geht nur ohne Leitungsangaben" "violates check constraint" "$out"
+out=$(as_user $U3 "update public.drawings set kind='gas' where id='$LTG' returning kind;")
+expect_eq "Leitung: Art wechseln auf andere Leitung behält die Angaben" "gas" "$(echo "$out" | tail -1)"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom,tiefe) values ('$DSITE','drainage','$LINE',1);")
+expect "Leitung: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
+# Gartenbau: Mauer, Zaun, Treppe, Gartenweg, Bewässerung (Linien), Beet, Teich, Böschung (Flächen), Höhe und Krone
+for K in mauer zaun treppe gartenweg bewaesserung; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE') returning kind;")
+  expect_eq "Gartenbau: $K als Linie" "$K" "$(echo "$out" | tail -1)"
+done
+for K in beet teich boeschung; do
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$AREA') returning kind;")
+  expect_eq "Gartenbau: $K als Fläche" "$K" "$(echo "$out" | tail -1)"
+  out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','$K','$LINE');")
+  expect "Gartenbau: $K als Linie wird abgelehnt" "violates check constraint" "$out"
+done
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','mauer','$AREA');")
+expect "Gartenbau: Mauer als Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe,krone) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',12.5,8) returning hoehe||'|'||krone;")
+expect_eq "Gartenbau: Baum mit Höhe und Krone" "12.50|8.0" "$(echo "$out" | tail -1)"
+GBAUM=$($P -c "select id from public.drawings where kind='baum' and krone=8 limit 1")
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','mauer','$LINE',1.2) returning hoehe;")
+expect_eq "Gartenbau: Mauer mit Höhe" "1.20" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','boeschung','$AREA',-1.5) returning hoehe;")
+expect_eq "Gartenbau: Aushub als negative Höhe" "-1.50" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','rasen','$AREA',0.8) returning hoehe;")
+expect_eq "Gartenbau: Aufschüttung als positive Höhe" "0.80" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','mauer','$LINE',-1);")
+expect "Gartenbau: negative Höhe an einer Mauer wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','beet','$AREA',0);")
+expect "Gartenbau: Höhe 0 an einer Fläche wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',61);")
+expect "Gartenbau: Baum über 60 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','wasser','$LINE',1);")
+expect "Gartenbau: Höhe an einer Leitung wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,hoehe) values ('$DSITE','bereich','$AREA',1);")
+expect "Gartenbau: Höhe am Baustellenbereich wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,krone) values ('$DSITE','hecke','$LINE',2);")
+expect "Gartenbau: Krone an einer Hecke wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,krone) values ('$DSITE','baum','{\"type\":\"Point\",\"coordinates\":[8.84,47.23]}',0.2);")
+expect "Gartenbau: Krone unter 0.5 m wird abgelehnt" "violates check constraint" "$out"
+out=$(as_user $U3 "insert into public.drawings(site_id,kind,geom,tiefe,durchmesser) values ('$DSITE','bewaesserung','$LINE',0.3,25) returning tiefe||'|'||durchmesser;")
+expect_eq "Gartenbau: Bewässerung mit Tiefe und Durchmesser (wie Leitungen)" "0.30|25" "$(echo "$out" | tail -1)"
+out=$(as_user $U3 "update public.drawings set hoehe=15, krone=10 where id='$GBAUM' returning hoehe||'|'||krone;")
+expect_eq "Gartenbau: Zeichner ändert Höhe und Krone" "15.00|10.0" "$(echo "$out" | tail -1)"
+out=$(as_user $U4 "update public.drawings set hoehe=3 where id='$GBAUM' returning id;")
+expect_not "Gartenbau: anderer Mitarbeiter kann die Höhe nicht ändern" "$GBAUM" "$out"
+out=$(as_user $U3 "update public.drawings set kind='pfosten' where id='$GBAUM';")
+expect "Gartenbau: Art wechseln auf Pfosten geht nur ohne Höhe und Krone" "violates check constraint" "$out"
+out=$(as_user $U2 "insert into public.drawings(site_id,kind,geom) values ('$DSITE','mauer','$LINE');")
+expect "Gartenbau: nicht freigegebene Person kann nicht zeichnen" "row-level security" "$out"
 out=$(as_user $U4 "delete from public.drawings where id='$DRW' returning id;")
 expect_not "Zeichnung: anderer Mitarbeiter kann fremde Zeichnung nicht löschen" "$DRW" "$out"
 out=$(as_user $U3 "delete from public.drawings where id='$DRW' returning id;")
@@ -464,6 +593,45 @@ expect_not "Speicher: ohne Anmeldung sieht niemand etwas" "1" "$(echo "$out" | t
 expect_eq "Speicher: nicht freigegebene Person kann nichts löschen" "0" "$(as_user $U2 "with d as (delete from storage.objects where bucket_id='meldungsfotos' returning 1) select count(*) from d;" | tail -1)"
 expect_eq "Speicher: freigegebene Person löscht das Foto" "1" "$(as_user $U3 "with d as (delete from storage.objects where bucket_id='meldungsfotos' returning 1) select count(*) from d;" | tail -1)"
 
+# ---------------------------------------------------------------- Standort der Maschinen (von Hand auf der Karte)
+echo
+echo "=== Standort der Maschinen (pos_lat, pos_lng) ==="
+PS1=$(as_user $U3 "insert into public.sites(name,sparte,lat,lng) values ('Standortplatz','tief',47.23,8.84) returning id;" | tail -1)
+PS2=$(as_user $U3 "insert into public.sites(name,sparte,lat,lng) values ('Zweiter Platz','tief',47.25,8.86) returning id;" | tail -1)
+PM=$(as_user $U3 "insert into public.machines(name,sparte,status,site_id) values ('Standortbagger','tief','running','$PS1') returning id;" | tail -1)
+pcol () { $P -c "select coalesce(pos_lat::text,'leer')||'|'||coalesce(pos_lng::text,'leer')||'|'||pos_name||'|'||(pos_at is not null)::text from public.machines where id='$PM'"; }
+expect_eq "Standort: neue Maschine ohne Standort (automatisch angeordnet)" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2305, pos_lng=8.8406, pos_name='Fremd', pos_at='2020-01-01' where id='$PM';" >/dev/null
+expect_eq "Standort: Mitarbeiter setzt den Standort, Name und Zeit setzt die Datenbank" "47.2305|8.8406|ma|true" "$(pcol)"
+as_user $U3 "update public.machines set status='waiting', reason='Diesel fehlt' where id='$PM';" >/dev/null
+expect_eq "Standort: andere Änderung (Meldung) lässt den Standort stehen" "47.2305|8.8406|ma|true" "$(pcol)"
+as_user $U4 "update public.machines set pos_name='Fremd' where id='$PM';" >/dev/null
+expect_eq "Standort: Name lässt sich nicht von Hand ändern" "47.2305|8.8406|ma|true" "$(pcol)"
+out=$(as_user $U3 "update public.machines set pos_lat=47.30, pos_lng=8.84 where id='$PM';")
+expect "Standort: mehr als 3 km von der Baustelle wird abgelehnt" "zu weit" "$out"
+out=$(as_user $U3 "update public.machines set pos_lat=47.231, pos_lng=null where id='$PM';")
+expect "Standort: nur Breitengrad ohne Längengrad wird abgelehnt" "Breiten- und Längengrad" "$out"
+out=$(as_user $U3 "update public.machines set pos_lat=95, pos_lng=8.84 where id='$PM';")
+expect "Standort: ungültiger Breitengrad wird abgelehnt" "ERROR" "$out"
+out=$(as_user $U2 "update public.machines set pos_lat=47.2301, pos_lng=8.8401 where id='$PM' returning id;")
+expect_not "Standort: nicht freigegebene Person kann ihn nicht setzen" "$PM" "$out"
+out=$(as_anon "update public.machines set pos_lat=47.2301, pos_lng=8.8401 where id='$PM';")
+expect "Standort: ohne Anmeldung kein Zugriff" "permission denied" "$out"
+as_user $U3 "update public.machines set pos_lat=null, pos_lng=null where id='$PM';" >/dev/null
+expect_eq "Standort: löschen = wieder automatisch angeordnet (Name und Zeit weg)" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2302, pos_lng=8.8402 where id='$PM';" >/dev/null
+as_user $U3 "update public.machines set site_id='$PS2' where id='$PM';" >/dev/null
+expect_eq "Standort: Wechsel auf eine andere Baustelle löscht ihn" "leer|leer||false" "$(pcol)"
+as_user $U3 "update public.machines set pos_lat=47.2502, pos_lng=8.8602 where id='$PM';" >/dev/null
+as_user $U3 "update public.machines set site_id=null, status='off', reason='' where id='$PM';" >/dev/null
+expect_eq "Standort: Werkhof löscht ihn" "leer|leer||false" "$(pcol)"
+out=$(as_user $U3 "update public.machines set pos_lat=47.2502, pos_lng=8.8602 where id='$PM' returning coalesce(pos_lat::text,'leer');")
+expect "Standort: im Werkhof gibt es keinen Standort" "leer" "$out"
+out=$(as_user $U3 "insert into public.machines(name,sparte,status,site_id,pos_lat,pos_lng) values ('Gleich platziert','tief','running','$PS1',47.2303,8.8403) returning pos_name;")
+expect "Standort: neue Maschine mit Standort bekommt den Namen der Person" "ma" "$out"
+as_user $U1 "delete from public.sites where id='$PS1';" >/dev/null
+expect_eq "Standort: Baustelle gelöscht -> Maschine im Werkhof ohne Standort" "leer" "$($P -c "select coalesce(pos_lat::text,'leer') from public.machines where name='Gleich platziert'")"
+
 # ---------------------------------------------------------------- Update einer bestehenden (alten) Datenbank
 echo
 echo "=== Update einer alten Datenbank (mit Prozent-Spalten) ==="
@@ -476,7 +644,7 @@ expect_eq "Alte Datenbank hat noch keine Tabelle needs" "t" "$($PA -c "select to
 out=$($PA -v ON_ERROR_STOP=1 -f "$ROOT/supabase/schema.sql" 2>&1 | grep -i "error" || true)
 expect_not "Update: neues schema.sql läuft ohne Fehler über die alte Datenbank" "ERROR" "$out"
 expect_eq "Update: Tabelle needs ist da" "t" "$($PA -c "select to_regclass('public.needs') is not null")"
-expect_eq "Update: Tabelle drawings ist da (mit Spalten seite, richtung, zustand, notiz)" "true 4" "$($PA -c "select (to_regclass('public.drawings') is not null)::text||' '||(select count(*) from information_schema.columns where table_name='drawings' and column_name in ('seite','richtung','zustand','notiz'))")"
+expect_eq "Update: Tabelle drawings ist da (mit Spalten seite, richtung, zustand, notiz, breite, querschnitt)" "true 6" "$($PA -c "select (to_regclass('public.drawings') is not null)::text||' '||(select count(*) from information_schema.columns where table_name='drawings' and column_name in ('seite','richtung','zustand','notiz','breite','querschnitt'))")"
 expect_eq "Update: Tabelle materials ist da" "t" "$($PA -c "select to_regclass('public.materials') is not null")"
 expect_eq "Update: Tabelle downtimes ist da, offene Einträge stimmen mit den gestörten Maschinen überein" "t" "$($PA -c "select (select count(*) from public.downtimes where ended_at is null) = (select count(*) from public.machines where status in ('waiting','broken'))")"
 expect_eq "Update: Spalten für den Absender sind an machines ergänzt" "3" "$($PA -c "select count(*) from information_schema.columns where table_schema='public' and table_name='machines' and column_name in ('reported_by','reported_name','reported_at')")"
